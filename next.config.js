@@ -1,12 +1,65 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Development optimizations
+  compress: process.env.NODE_ENV === 'production',
+  poweredByHeader: false,
+  
+  // TypeScript and ESLint optimizations for dev
   typescript: {
-    ignoreBuildErrors: true,
+    ignoreBuildErrors: process.env.NODE_ENV === 'development',
   },
   eslint: {
-    ignoreDuringBuilds: true,
+    ignoreDuringBuilds: process.env.NODE_ENV === 'development',
   },
-  webpack: (config, { isServer }) => {
+  
+  // Experimental features for performance
+  experimental: {
+    optimizeCss: process.env.NODE_ENV === 'production',
+    optimizePackageImports: ['lucide-react', '@radix-ui/react-icons'],
+    // Reduce memory usage
+    memoryBasedWorkersCount: true,
+  },
+  
+  // Turbopack configuration for faster dev builds
+  turbopack: {
+    rules: {
+      '*.svg': {
+        loaders: ['@svgr/webpack'],
+        as: '*.js',
+      },
+    },
+  },
+  webpack: (config, { isServer, dev }) => {
+    // Development optimizations
+    if (dev) {
+      // Simplified development config to avoid chunk errors
+      config.optimization = {
+        ...config.optimization,
+        splitChunks: false,
+      };
+    } else {
+      // Production optimizations
+      config.optimization = {
+        ...config.optimization,
+        splitChunks: {
+          chunks: 'all',
+          cacheGroups: {
+            vendor: {
+              test: /[\\/]node_modules[\\/]/,
+              name: 'vendors',
+              chunks: 'all',
+            },
+            common: {
+              name: 'common',
+              minChunks: 2,
+              chunks: 'all',
+              enforce: true,
+            },
+          },
+        },
+      };
+    }
+
     // Suppress handlebars require.extensions warning
     config.module.exprContextCritical = false;
 
