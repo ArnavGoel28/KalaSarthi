@@ -7,8 +7,26 @@ import React, {
   useState,
   ReactNode,
 } from "react";
-import { onAuthStateChanged, signOut, User } from "firebase/auth";
-import { auth } from "../lib/firebase";
+import type { User } from "firebase/auth";
+
+// Lazy load Firebase to avoid SSR issues
+let auth: any = null;
+let onAuthStateChanged: any = null;
+let signOut: any = null;
+
+const initFirebase = async () => {
+  if (typeof window === 'undefined') return;
+
+  if (!auth) {
+    const [firebaseAuth, firebaseModule] = await Promise.all([
+      import("../lib/firebase"),
+      import("firebase/auth")
+    ]);
+    auth = firebaseAuth.auth;
+    onAuthStateChanged = firebaseModule.onAuthStateChanged;
+    signOut = firebaseModule.signOut;
+  }
+};
 
 // Address interface matching the backend schema
 interface Address {
@@ -100,35 +118,50 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
       return;
     }
 
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser: User | null) => {
-      setLoading(true);
-      
-      if (firebaseUser) {
-        setUser(firebaseUser);
-        
-        // Fetch user profile from MongoDB via API
-        const profile = await fetchUserProfile(firebaseUser.uid);
-        setUserProfile(profile);
-        
-        // If no profile exists in MongoDB, you might want to create one
-        if (!profile) {
-          console.warn(`No profile found for user ${firebaseUser.uid}. Consider creating one.`);
-        }
-      } else {
-        setUser(null);
-        setUserProfile(null);
-      }
-      
-      setLoading(false);
-    });
+    let unsubscribe: (() => void) | undefined;
 
-    return unsubscribe;
+    const setupAuth = async () => {
+      await initFirebase();
+
+      if (!auth || !onAuthStateChanged) {
+        setLoading(false);
+        return;
+      }
+
+      unsubscribe = onAuthStateChanged(auth, async (firebaseUser: User | null) => {
+        setLoading(true);
+
+        if (firebaseUser) {
+          setUser(firebaseUser);
+
+          // Fetch user profile from MongoDB via API
+          const profile = await fetchUserProfile(firebaseUser.uid);
+          setUserProfile(profile);
+
+          // If no profile exists in MongoDB, you might want to create one
+          if (!profile) {
+            console.warn(`No profile found for user ${firebaseUser.uid}. Consider creating one.`);
+          }
+        } else {
+          setUser(null);
+          setUserProfile(null);
+        }
+
+        setLoading(false);
+      });
+    };
+
+    setupAuth();
+
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
   }, [isDemoMode]);
 
   const logout = async (): Promise<void> => {
     try {
       setLoading(true);
-      
+
       // If in demo mode, just clear state
       if (isDemoMode) {
         setIsDemoMode(false);
@@ -137,7 +170,10 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
         localStorage.removeItem('demoMode');
         localStorage.removeItem('demoProfile');
       } else {
-        await signOut(auth);
+        await initFirebase();
+        if (signOut && auth) {
+          await signOut(auth);
+        }
         setUser(null);
         setUserProfile(null);
       }
@@ -152,17 +188,17 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
   const demoLogin = async (phone: string): Promise<boolean> => {
     try {
       setLoading(true);
-      
+
       // Fetch user profile by phone number
       const response = await fetch(`/api/users/demo?phone=${encodeURIComponent(phone)}`);
-      
+
       if (!response.ok) {
         console.error('Demo login failed:', response.status);
         return false;
       }
-      
+
       const result = await response.json();
-      
+
       if (result.success && result.data) {
         // Create a mock Firebase user object
         const mockUser = {
@@ -171,20 +207,20 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
           phoneNumber: result.data.phone,
           displayName: result.data.name,
         } as User;
-        
+
         // Set demo mode
         setIsDemoMode(true);
         setUser(mockUser);
         setUserProfile(result.data);
-        
+
         // Store in localStorage for persistence
         localStorage.setItem('demoMode', 'true');
         localStorage.setItem('demoProfile', JSON.stringify(result.data));
-        
+
         console.log('Demo login successful:', result.data);
         return true;
       }
-      
+
       return false;
     } catch (error) {
       console.error('Error during demo login:', error);
@@ -199,7 +235,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
     const checkDemoMode = () => {
       const demoMode = localStorage.getItem('demoMode');
       const demoProfile = localStorage.getItem('demoProfile');
-      
+
       if (demoMode === 'true' && demoProfile) {
         try {
           const profile = JSON.parse(demoProfile);
@@ -209,7 +245,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
             phoneNumber: profile.phone,
             displayName: profile.name,
           } as User;
-          
+
           setIsDemoMode(true);
           setUser(mockUser);
           setUserProfile(profile);
@@ -221,7 +257,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
       }
       setLoading(false);
     };
-    
+
     checkDemoMode();
   }, []);
 
