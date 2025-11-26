@@ -105,6 +105,19 @@ class OfflineSyncManager {
                 }
             }
 
+            // Also sync scheme categories
+            try {
+                const categoryResults = await this.syncAllSchemeCategories();
+                const totalSchemes = Object.values(categoryResults).reduce((sum, count) => sum + count, 0);
+                
+                if (totalSchemes > 0) {
+                    this.showSchemeSyncNotification(categoryResults);
+                }
+            } catch (error) {
+                console.error('Failed to sync scheme categories:', error);
+                result.errors.push(`Scheme sync failed: ${error}`);
+            }
+
             if (result.synced > 0) {
                 setLastSync();
                 console.log(`Sync completed: ${result.synced} items synced, ${result.failed} failed`);
@@ -122,6 +135,39 @@ class OfflineSyncManager {
         } finally {
             this.isSyncing = false;
         }
+    }
+
+    /**
+     * Show notification with updated scheme counts per category
+     */
+    private showSchemeSyncNotification(categoryResults: Record<string, number>): void {
+        if (typeof window === 'undefined') return;
+
+        const categoryNames: Record<string, string> = {
+            'low-income-individual': 'Low-Income Individual',
+            'family-based': 'Family-Based',
+            'cooperative-cluster': 'Cooperative/Cluster',
+            'sme-scale': 'SME-Scale',
+            'export-oriented': 'Export-Oriented',
+        };
+
+        const updates = Object.entries(categoryResults)
+            .filter(([_, count]) => count > 0)
+            .map(([category, count]) => `${categoryNames[category]}: ${count}`)
+            .join(', ');
+
+        const totalSchemes = Object.values(categoryResults).reduce((sum, count) => sum + count, 0);
+
+        // Dispatch custom event for UI to handle
+        window.dispatchEvent(new CustomEvent('scheme-sync-complete', {
+            detail: {
+                totalSchemes,
+                categoryResults,
+                message: `Schemes updated. ${updates}`,
+            }
+        }));
+
+        console.log(`Scheme sync complete: ${totalSchemes} total schemes. ${updates}`);
     }
 
     private async syncItem(item: SyncQueue): Promise<void> {
@@ -143,6 +189,90 @@ class OfflineSyncManager {
 
         // Remove from sync queue after successful sync
         await this.removeSyncItem(item.id);
+    }
+
+    /**
+     * Sync schemes for a specific category
+     * @param category - Category ID to sync
+     * @returns Promise resolving to number of schemes synced
+     */
+    async syncSchemesByCategory(category: string): Promise<number> {
+        if (!navigator.onLine) {
+            throw new Error('Cannot sync schemes while offline');
+        }
+
+        try {
+            // Fetch schemes for this category from API
+            // Using enhanced-schemes-v2 endpoint with category filter
+            const response = await fetch(
+                `/api/enhanced-schemes-v2?action=ai_recommendations&artisanId=demo_artisan_v2&categories=${category}`
+            );
+            
+            if (!response.ok) {
+                console.warn(`Failed to fetch schemes for category ${category}: ${response.statusText}`);
+                return 0; // Return 0 instead of throwing to allow other categories to sync
+            }
+
+            const data = await response.json();
+            
+            if (!data.success) {
+                console.warn(`API returned error for category ${category}:`, data.error);
+                return 0;
+            }
+            
+            const schemes = data.data?.recommendations || [];
+
+            // Store schemes in offline cache
+            if (schemes.length > 0) {
+                await offlineStorage.storeSchemesByCategory(category, schemes);
+                console.log(`✓ Synced ${schemes.length} schemes for category ${category}`);
+            } else {
+                console.log(`No schemes found for category ${category}`);
+            }
+
+            return schemes.length;
+        } catch (error) {
+            console.warn(`Failed to sync category ${category}:`, error);
+            // Return 0 instead of throwing to allow other categories to continue syncing
+            return 0;
+        }
+    }
+
+    /**
+     * Sync all scheme categories
+     * @returns Promise resolving to sync results per category
+     */
+    async syncAllSchemeCategories(): Promise<Record<string, number>> {
+        if (!navigator.onLine) {
+            console.warn('Cannot sync schemes while offline');
+            return {};
+        }
+
+        const categories = [
+            'low-income-individual',
+            'family-based',
+            'cooperative-cluster',
+            'sme-scale',
+            'export-oriented',
+        ];
+
+        const results: Record<string, number> = {};
+        let totalSynced = 0;
+
+        console.log('🔄 Starting category sync...');
+
+        for (const category of categories) {
+            const count = await this.syncSchemesByCategory(category);
+            results[category] = count;
+            totalSynced += count;
+        }
+
+        // Update last sync timestamp
+        setLastSync();
+
+        console.log(`✓ Category sync complete: ${totalSynced} total schemes synced`);
+
+        return results;
     }
 
     private async syncCreate(data: any): Promise<void> {
@@ -465,3 +595,5 @@ export const offlineSync = new OfflineSyncManager();
 export const syncOfflineData = () => offlineSync.forceSync();
 export const waitForDataSync = () => offlineSync.waitForSync();
 export const getSyncStatus = () => offlineSync.getSyncStatus();
+export const syncSchemesByCategory = (category: string) => offlineSync.syncSchemesByCategory(category);
+export const syncAllSchemeCategories = () => offlineSync.syncAllSchemeCategories();
