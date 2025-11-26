@@ -180,6 +180,62 @@ export class VoiceNavigationClientService {
                 intent: 'navigate_enhanced_artisan_buddy',
                 targetRoute: '/enhanced-artisan-buddy',
                 feedback: 'Opening enhanced artisan buddy'
+            },
+            // Scheme Sahayak patterns (CORRECT ROUTE)
+            {
+                patterns: [
+                    'scheme sahayak', 'scheme helper', 'government scheme', 'yojana sahayak',
+                    'go to scheme sahayak', 'open scheme sahayak', 'show scheme sahayak',
+                    'take me to scheme sahayak', 'navigate to scheme sahayak',
+                    'योजना सहायक', 'सरकारी योजना', 'scheme page'
+                ],
+                intent: 'navigate_scheme_sahayak',
+                targetRoute: '/scheme-sahayak',
+                feedback: 'Opening Scheme Sahayak'
+            },
+            // Buyer Connect patterns
+            {
+                patterns: [
+                    'buyer connect', 'buyer connection', 'connect with buyers',
+                    'go to buyer connect', 'open buyer connect', 'show buyer connect',
+                    'take me to buyer connect', 'खरीदार कनेक्ट'
+                ],
+                intent: 'navigate_buyer_connect',
+                targetRoute: '/buyer-connect',
+                feedback: 'Opening Buyer Connect'
+            },
+            // Digital Khata patterns
+            {
+                patterns: [
+                    'digital khata', 'khata', 'ledger', 'accounts',
+                    'go to digital khata', 'open digital khata', 'show digital khata',
+                    'take me to digital khata', 'डिजिटल खाता'
+                ],
+                intent: 'navigate_digital_khata',
+                targetRoute: '/digital-khata',
+                feedback: 'Opening Digital Khata'
+            },
+            // Inventory Management patterns
+            {
+                patterns: [
+                    'inventory', 'stock', 'inventory management', 'manage inventory',
+                    'go to inventory', 'open inventory', 'show inventory',
+                    'take me to inventory', 'स्टॉक', 'इन्वेंट्री'
+                ],
+                intent: 'navigate_inventory',
+                targetRoute: '/inventory',
+                feedback: 'Opening Inventory Management'
+            },
+            // Multi Marketplace patterns
+            {
+                patterns: [
+                    'multi marketplace', 'multiple marketplace', 'all marketplaces',
+                    'go to multi marketplace', 'open multi marketplace',
+                    'take me to multi marketplace'
+                ],
+                intent: 'navigate_multi_marketplace',
+                targetRoute: '/multi-marketplace',
+                feedback: 'Opening Multi Marketplace'
             }
         ];
 

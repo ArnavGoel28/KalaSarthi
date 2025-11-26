@@ -166,16 +166,56 @@ export function GlobalVoiceNavigation({
                     executionTime: performance.now() - startTime
                 };
             } else {
-                // Use AI-powered semantic navigation
-                if (semanticServiceRef.current) {
-                    result = await semanticServiceRef.current.processSemanticVoiceInput(recognizedText);
-                } else {
-                    // Fallback to original service
-                    result = await voiceServiceRef.current.processMultilingualVoiceInput(
-                        recognizedText,
-                        undefined,
-                        true
-                    );
+                // Try Dialogflow API endpoint first for better intent recognition
+                let dialogflowResult = null;
+                try {
+                    console.log('🤖 Using Dialogflow API for intent detection:', recognizedText);
+                    const response = await fetch('/api/dialogflow/detect-intent', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            text: recognizedText,
+                            languageCode: state.currentLanguage
+                        })
+                    });
+
+                    if (response.ok) {
+                        dialogflowResult = await response.json();
+
+                        if (dialogflowResult.success && dialogflowResult.intent) {
+                            // Convert Dialogflow response to our format
+                            result = {
+                                success: true,
+                                intent: {
+                                    intent: dialogflowResult.intent.intent,
+                                    confidence: dialogflowResult.intent.confidence,
+                                    parameters: dialogflowResult.intent.parameters,
+                                    targetRoute: dialogflowResult.intent.targetRoute,
+                                    language: state.currentLanguage,
+                                    reasoning: dialogflowResult.intent.fulfillmentText
+                                },
+                                feedback: dialogflowResult.intent.fulfillmentText || `Navigating to ${dialogflowResult.intent.targetRoute}`,
+                                executionTime: performance.now() - startTime
+                            };
+                            console.log('✅ Dialogflow intent detected:', result);
+                        }
+                    }
+                } catch (dialogflowError) {
+                    console.warn('⚠️ Dialogflow API failed, falling back to semantic service:', dialogflowError);
+                }
+
+                // Fallback to semantic service if Dialogflow fails
+                if (!result || !result.success) {
+                    if (semanticServiceRef.current) {
+                        result = await semanticServiceRef.current.processSemanticVoiceInput(recognizedText);
+                    } else {
+                        // Final fallback to original service
+                        result = await voiceServiceRef.current.processMultilingualVoiceInput(
+                            recognizedText,
+                            undefined,
+                            true
+                        );
+                    }
                 }
 
                 // Cache the result for future use
@@ -207,7 +247,7 @@ export function GlobalVoiceNavigation({
 
                 setState(prev => ({
                     ...prev,
-                    isListening: false,
+                    isListening: true, // Keep listening for next command
                     isProcessing: false,
                     lastCommand: recognizedText,
                     recognitionConfidence: result.intent?.confidence || 0.8,
@@ -237,25 +277,115 @@ export function GlobalVoiceNavigation({
                     description: result.intent?.reasoning
                         ? `${result.feedback}\n${result.intent.reasoning}`
                         : `Recognized: "${recognizedText}" → ${result.feedback}`,
-                    variant: "default"
+                    variant: "default",
+                    duration: 2000 // Shorter duration so it doesn't block next command
                 });
+
+                // Schedule restart after a short delay to allow navigation to complete
+                setTimeout(async () => {
+                    try {
+                        const stream = await navigator.mediaDevices.getUserMedia({
+                            audio: {
+                                echoCancellation: true,
+                                noiseSuppression: true,
+                                autoGainControl: true
+                            }
+                        });
+
+                        // Setup audio analysis
+                        try {
+                            audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
+                            if (audioContextRef.current) {
+                                const source = audioContextRef.current.createMediaStreamSource(stream);
+                                analyserRef.current = audioContextRef.current.createAnalyser();
+
+                                if (analyserRef.current) {
+                                    analyserRef.current.fftSize = 256;
+                                    analyserRef.current.smoothingTimeConstant = 0.8;
+                                    source.connect(analyserRef.current);
+                                }
+                            }
+                        } catch (error) {
+                            console.error('Failed to setup audio analysis:', error);
+                        }
+
+                        // Restart enhanced voice recording
+                        if (geminiSpeechServiceRef.current) {
+                            try {
+                                setState(prev => ({ ...prev, isListening: true, isProcessing: false, error: undefined }));
+
+                                const mediaRecorder = new MediaRecorder(stream, {
+                                    mimeType: 'audio/webm;codecs=opus'
+                                });
+
+                                mediaRecorderRef.current = mediaRecorder;
+                                audioChunksRef.current = [];
+
+                                mediaRecorder.ondataavailable = (event) => {
+                                    if (event.data.size > 0) {
+                                        audioChunksRef.current.push(event.data);
+                                    }
+                                };
+
+                                mediaRecorder.onstop = async () => {
+                                    try {
+                                        setState(prev => ({ ...prev, isListening: false, isProcessing: true }));
+
+                                        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+                                        const arrayBuffer = await audioBlob.arrayBuffer();
+
+                                        const result = await geminiSpeechServiceRef.current!.speechToText(arrayBuffer, {
+                                            language: state.currentLanguage
+                                        });
+
+                                        await processVoiceInput(result.text);
+
+                                    } catch (error) {
+                                        console.error('Enhanced STT failed:', error);
+                                        setState(prev => ({
+                                            ...prev,
+                                            isListening: false,
+                                            isProcessing: false,
+                                            error: 'Speech recognition failed. Please try again.'
+                                        }));
+                                    } finally {
+                                        mediaRecorderRef.current = null;
+                                        audioChunksRef.current = [];
+                                    }
+                                };
+
+                                mediaRecorder.start();
+
+                                setTimeout(() => {
+                                    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+                                        mediaRecorderRef.current.stop();
+                                    }
+                                }, 8000);
+
+                                console.log('🎤 Ready for next voice command');
+                            } catch (error) {
+                                console.error('Enhanced voice recording failed:', error);
+                            }
+                        }
+                    } catch (restartError) {
+                        console.error('Failed to restart voice recognition:', restartError);
+                        setState(prev => ({ ...prev, isListening: false }));
+                    }
+                }, 1000); // Wait 1 second before restarting
             } else {
                 throw new Error(result.error || 'Voice processing failed');
             }
-
-            // Stop speech recognition after successful processing
-            if (recognitionRef.current) {
-                recognitionRef.current.stop();
-                recognitionRef.current = null;
-            }
-
-            cleanupAudioAnalysis();
 
         } catch (error) {
             console.error('Voice processing error:', error);
 
             const processingTime = performance.now() - startTime;
             const errorMessage = error instanceof Error ? error.message : "Voice processing failed";
+
+            // Check if it's a "no match" error - these are common and shouldn't stop the mic
+            const isNoMatchError = errorMessage.includes('No confident match') ||
+                errorMessage.includes('No speech') ||
+                errorMessage.includes('unclear');
 
             // Track failed voice command
             analyticsRef.current?.trackVoiceCommand(
@@ -274,34 +404,139 @@ export function GlobalVoiceNavigation({
                 { recognizedText, language: state.currentLanguage }
             );
 
-            setState(prev => ({
-                ...prev,
-                isListening: false,
-                isProcessing: false,
-                error: errorMessage
-            }));
+            if (isNoMatchError) {
+                // For "no match" errors, keep listening and show a gentle message
+                setState(prev => ({
+                    ...prev,
+                    isListening: true, // Keep listening
+                    isProcessing: false,
+                    error: undefined // Clear error
+                }));
 
-            // Get error message in current language
-            const localizedErrorMessage = multilingualServiceRef.current?.getErrorMessages(state.currentLanguage)?.[0] ||
-                "Navigation failed. Please try again.";
+                // Play gentle feedback
+                await playOptimizedAudioFeedback("I didn't understand that. Please try again.");
 
-            await playOptimizedAudioFeedback(localizedErrorMessage);
+                toast({
+                    title: "Command Not Recognized",
+                    description: "Please speak more clearly or try a different command.",
+                    variant: "default",
+                    duration: 2000
+                });
 
-            toast({
-                title: "Voice Navigation Failed",
-                description: `Recognized: "${recognizedText || 'unclear'}" - ${localizedErrorMessage}`,
-                variant: "destructive"
-            });
+                // Restart voice recognition for next attempt
+                setTimeout(async () => {
+                    try {
+                        const stream = await navigator.mediaDevices.getUserMedia({
+                            audio: {
+                                echoCancellation: true,
+                                noiseSuppression: true,
+                                autoGainControl: true
+                            }
+                        });
 
-            // Stop speech recognition after error
-            if (recognitionRef.current) {
-                recognitionRef.current.stop();
-                recognitionRef.current = null;
+                        // Setup audio analysis
+                        try {
+                            audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
+                            if (audioContextRef.current) {
+                                const source = audioContextRef.current.createMediaStreamSource(stream);
+                                analyserRef.current = audioContextRef.current.createAnalyser();
+
+                                if (analyserRef.current) {
+                                    analyserRef.current.fftSize = 256;
+                                    analyserRef.current.smoothingTimeConstant = 0.8;
+                                    source.connect(analyserRef.current);
+                                }
+                            }
+                        } catch (error) {
+                            console.error('Failed to setup audio analysis:', error);
+                        }
+
+                        // Restart enhanced voice recording
+                        if (geminiSpeechServiceRef.current) {
+                            try {
+                                const mediaRecorder = new MediaRecorder(stream, {
+                                    mimeType: 'audio/webm;codecs=opus'
+                                });
+
+                                mediaRecorderRef.current = mediaRecorder;
+                                audioChunksRef.current = [];
+
+                                mediaRecorder.ondataavailable = (event) => {
+                                    if (event.data.size > 0) {
+                                        audioChunksRef.current.push(event.data);
+                                    }
+                                };
+
+                                mediaRecorder.onstop = async () => {
+                                    try {
+                                        setState(prev => ({ ...prev, isListening: false, isProcessing: true }));
+
+                                        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+                                        const arrayBuffer = await audioBlob.arrayBuffer();
+
+                                        const result = await geminiSpeechServiceRef.current!.speechToText(arrayBuffer, {
+                                            language: state.currentLanguage
+                                        });
+
+                                        await processVoiceInput(result.text);
+
+                                    } catch (error) {
+                                        console.error('Enhanced STT failed:', error);
+                                    } finally {
+                                        mediaRecorderRef.current = null;
+                                        audioChunksRef.current = [];
+                                    }
+                                };
+
+                                mediaRecorder.start();
+
+                                setTimeout(() => {
+                                    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+                                        mediaRecorderRef.current.stop();
+                                    }
+                                }, 8000);
+
+                                console.log('🎤 Ready to try again');
+                            } catch (error) {
+                                console.error('Enhanced voice recording failed:', error);
+                            }
+                        }
+                    } catch (restartError) {
+                        console.error('Failed to restart voice recognition:', restartError);
+                        setState(prev => ({ ...prev, isListening: false }));
+                    }
+                }, 1000);
+            } else {
+                // For other errors, stop listening and show error
+                setState(prev => ({
+                    ...prev,
+                    isListening: false,
+                    isProcessing: false,
+                    error: errorMessage
+                }));
+
+                // Get error message in current language
+                const localizedErrorMessage = multilingualServiceRef.current?.getErrorMessages(state.currentLanguage)?.[0] ||
+                    "Navigation failed. Please try again.";
+
+                await playOptimizedAudioFeedback(localizedErrorMessage);
+
+                toast({
+                    title: "Voice Navigation Failed",
+                    description: `${localizedErrorMessage}. Click mic to try again.`,
+                    variant: "destructive"
+                });
+
+                // Stop speech recognition after serious error
+                if (recognitionRef.current) {
+                    recognitionRef.current.stop();
+                    recognitionRef.current = null;
+                }
+
+                cleanupAudioAnalysis();
             }
-
-            cleanupAudioAnalysis();
         }
-    }, [cleanupAudioAnalysis, toast, state.currentLanguage]);
+    }, [toast, state.currentLanguage, router, cleanupAudioAnalysis]);
 
     // Enhanced audio feedback using GeminiSpeechService for better TTS
     const playEnhancedAudioFeedback = useCallback(async (text: string) => {
@@ -397,7 +632,9 @@ export function GlobalVoiceNavigation({
     }, [state.currentLanguage]);
 
     // Legacy audio feedback function (keeping for compatibility)
-    const playOptimizedAudioFeedback = playEnhancedAudioFeedback;
+    const playOptimizedAudioFeedback = useCallback(async (text: string) => {
+        return playEnhancedAudioFeedback(text);
+    }, [playEnhancedAudioFeedback]);
 
     // Enhanced voice recording using GeminiSpeechService for better STT
     const startEnhancedVoiceRecording = useCallback(async (stream: MediaStream) => {
@@ -737,6 +974,15 @@ export function GlobalVoiceNavigation({
                 performanceMonitorRef.current = VoiceNavigationPerformanceMonitor.getInstance();
                 semanticServiceRef.current = SemanticVoiceNavigationService.getInstance();
                 geminiSpeechServiceRef.current = GeminiSpeechService.getInstance();
+
+                // Initialize Dialogflow service for enhanced intent recognition
+                try {
+                    dialogflowServiceRef.current = DialogflowVoiceNavigationService.getInstance();
+                    await dialogflowServiceRef.current.initialize();
+                    console.log('✅ Dialogflow Voice Navigation initialized');
+                } catch (dialogflowError) {
+                    console.warn('⚠️ Dialogflow initialization failed, will use fallback:', dialogflowError);
+                }
 
                 // Start analytics session
                 sessionIdRef.current = analyticsRef.current.startSession(
