@@ -19,6 +19,24 @@ const nextConfig = {
     memoryBasedWorkersCount: true,
   },
 
+  // Turbopack configuration (stable)
+  turbopack: {
+    resolveAlias: {
+      'handlebars/dist/cjs/handlebars.js': 'handlebars',
+      'handlebars': 'handlebars',
+    },
+    resolveExtensions: [
+      '.mdx',
+      '.tsx',
+      '.ts',
+      '.jsx',
+      '.js',
+      '.mjs',
+      '.json',
+      '.hbs',
+    ],
+  },
+
   webpack: (config, { isServer, dev, webpack }) => {
     // Fix for @xenova/transformers environment variables
     config.plugins.push(

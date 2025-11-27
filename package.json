@@ -152,6 +152,7 @@
     "@types/react": "^18",
     "@types/react-dom": "^18",
     "@types/ws": "^8.18.1",
+    "fast-check": "^4.3.0",
     "genkit-cli": "^1.14.1",
     "handlebars-loader": "^1.7.3",
     "identity-obj-proxy": "^3.0.0",

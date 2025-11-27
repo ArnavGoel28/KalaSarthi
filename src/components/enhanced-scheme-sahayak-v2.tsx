@@ -9,6 +9,10 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useOffline } from '@/hooks/use-offline';
 import { notificationManager, notifySyncComplete } from '@/lib/notifications';
 import { useToast } from '@/hooks/use-toast';
+import { CategorySelector } from '@/components/scheme-sahayak/CategorySelector';
+import { SchemeComparison } from '@/components/scheme-sahayak/SchemeComparison';
+import { CategoryType, Scheme } from '@/types/artisan-categories';
+import { filterSchemesByCategory, calculateCategoryCounts } from '@/lib/artisan-categories';
 import {
   Brain,
   FileCheck,
@@ -25,7 +29,8 @@ import {
   WifiOff,
   TrendingUp,
   Wifi,
-  RefreshCw
+  RefreshCw,
+  GitCompare
 } from 'lucide-react';
 
 interface EnhancedSchemeSahayakV2Props {
@@ -47,6 +52,15 @@ export function EnhancedSchemeSahayakV2({
   const [notifications, setNotifications] = useState<any[]>([]);
   const [uploadingDocument, setUploadingDocument] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  
+  // Category filtering state
+  const [selectedCategories, setSelectedCategories] = useState<CategoryType[]>([]);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+  
+  // Comparison selection state
+  const [selectedForComparison, setSelectedForComparison] = useState<Set<string>>(new Set());
+  const [showComparison, setShowComparison] = useState(false);
 
   // Offline support
   const {
@@ -87,48 +101,71 @@ export function EnhancedSchemeSahayakV2({
     previousOnlineState.current = isOnline;
   }, [isOnline]);
 
-  // Load AI recommendations
-  const loadAIRecommendations = async () => {
+  // Load AI recommendations with category filtering support
+  const loadAIRecommendations = async (retryAttempt: number = 0) => {
     try {
       setLoading(true);
       setError(null);
+      setCategoryError(null);
 
       if (isOnline) {
         // Fetch from API when online
+        const categoryParam = selectedCategories.length > 0 
+          ? `&categories=${selectedCategories.join(',')}` 
+          : '';
+        
         const response = await fetch(
-          `/api/enhanced-schemes-v2?action=ai_recommendations&artisanId=${artisanId}&riskTolerance=medium&timeHorizon=short_term&maxApplications=5`
+          `/api/enhanced-schemes-v2?action=ai_recommendations&artisanId=${artisanId}&riskTolerance=medium&timeHorizon=short_term&maxApplications=5${categoryParam}`
         );
+        
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        }
+        
         const result = await response.json();
 
         if (result.success) {
           setAiRecommendations(result.data.recommendations);
+          setRetryCount(0); // Reset retry count on success
 
           // Cache recommendations for offline use
           for (const rec of result.data.recommendations) {
             await storeOffline('product', rec, rec.scheme.id, true);
           }
 
-          // Automatically send WhatsApp notification for top 3 schemes
-          if (result.data.recommendations.length > 0) {
-            const topSchemes = result.data.recommendations.slice(0, 3);
-            topSchemes.forEach((scheme: any, index: number) => {
-              setTimeout(() => sendSchemeNotification(scheme), index * 2000);
-            });
-          }
+          // Automatically send WhatsApp notification for top 3 schemes (disabled for now)
+          // if (result.data.recommendations.length > 0) {
+          //   const topSchemes = result.data.recommendations.slice(0, 3);
+          //   topSchemes.forEach((scheme: any, index: number) => {
+          //     setTimeout(() => sendSchemeNotification(scheme), index * 2000);
+          //   });
+          // }
+        } else {
+          throw new Error(result.error || 'Failed to load schemes');
         }
       } else {
         // Load from offline storage when offline
         const offlineSchemes = await getOfflineData('product') as any[];
 
         if (offlineSchemes.length > 0) {
-          setAiRecommendations(offlineSchemes);
+          // Apply category filtering to cached schemes using the filterSchemesByCategory function
+          const filteredSchemes = filterSchemesByCategory(
+            offlineSchemes.map((rec: any) => ({
+              ...rec,
+              id: rec.scheme?.id || rec.id,
+              categories: rec.scheme?.categories || []
+            })),
+            selectedCategories
+          );
+          
+          setAiRecommendations(filteredSchemes);
           toast({
             title: "Working Offline",
-            description: `Showing ${offlineSchemes.length} cached scheme recommendations.`,
+            description: `Showing ${filteredSchemes.length} cached scheme recommendations.`,
             duration: 5000,
           });
         } else {
-          setError('No offline data available');
+          setCategoryError('No offline data available');
           toast({
             title: "No Offline Data",
             description: "Please connect to the internet to load schemes.",
@@ -138,27 +175,110 @@ export function EnhancedSchemeSahayakV2({
       }
     } catch (err) {
       console.error('Error loading AI recommendations:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Unknown error';
 
       // Fallback to offline data on error
       try {
         const offlineSchemes = await getOfflineData('product') as any[];
         if (offlineSchemes.length > 0) {
-          setAiRecommendations(offlineSchemes);
+          // Apply category filtering to cached schemes using the filterSchemesByCategory function
+          const filteredSchemes = filterSchemesByCategory(
+            offlineSchemes.map((rec: any) => ({
+              ...rec,
+              id: rec.scheme?.id || rec.id,
+              categories: rec.scheme?.categories || []
+            })),
+            selectedCategories
+          );
+          
+          setAiRecommendations(filteredSchemes);
+          
+          const lastSync = await getOfflineData('product').then((data: any) => {
+            if (Array.isArray(data) && data.length > 0) {
+              return new Date(data[0].timestamp).toLocaleString();
+            }
+            return 'Unknown';
+          });
+          
+          setCategoryError(`Unable to load latest schemes. Showing cached data from ${lastSync}`);
+          
           toast({
             title: "Using Cached Data",
             description: "Couldn't reach server. Showing cached schemes.",
             variant: "destructive",
           });
         } else {
-          setError('Network error occurred');
+          setCategoryError(errorMessage);
+          setError('Failed to load schemes');
         }
       } catch (offlineError) {
         console.error('Error loading offline schemes:', offlineError);
+        setCategoryError('Failed to load schemes from cache');
         setError('Failed to load schemes');
       }
     } finally {
       setLoading(false);
     }
+  };
+  
+  // Retry loading schemes
+  const retryLoadSchemes = async () => {
+    const newRetryCount = retryCount + 1;
+    setRetryCount(newRetryCount);
+    await loadAIRecommendations(newRetryCount);
+  };
+  
+  // Toggle scheme selection for comparison
+  const toggleSchemeForComparison = (schemeId: string) => {
+    setSelectedForComparison(prev => {
+      const newSet = new Set(prev);
+      if (newSet.has(schemeId)) {
+        newSet.delete(schemeId);
+      } else {
+        // Limit to 4 schemes for comparison
+        if (newSet.size >= 4) {
+          toast({
+            title: "Maximum Reached",
+            description: "You can compare up to 4 schemes at a time.",
+            variant: "destructive",
+          });
+          return prev;
+        }
+        newSet.add(schemeId);
+      }
+      return newSet;
+    });
+  };
+  
+  // Get schemes selected for comparison
+  const getSchemesForComparison = (): Scheme[] => {
+    return aiRecommendations
+      .filter(rec => selectedForComparison.has(rec.scheme.id))
+      .map(rec => rec.scheme);
+  };
+  
+  // Open comparison modal
+  const openComparison = () => {
+    const schemes = getSchemesForComparison();
+    if (schemes.length < 2) {
+      toast({
+        title: "Select More Schemes",
+        description: "Please select at least 2 schemes to compare.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setShowComparison(true);
+  };
+  
+  // Close comparison modal
+  const closeComparison = () => {
+    setShowComparison(false);
+  };
+  
+  // Clear comparison selection
+  const clearComparisonSelection = () => {
+    setSelectedForComparison(new Set());
   };
 
   // Send WhatsApp notification for a scheme
@@ -279,6 +399,13 @@ Next Steps:
     loadDocumentStatus();
     loadNotifications();
   }, []);
+
+  // Reload schemes when category selection changes
+  useEffect(() => {
+    if (activeTab === 'ai-recommendations') {
+      loadAIRecommendations();
+    }
+  }, [selectedCategories]);
 
   // Handle document upload with OCR
   const handleDocumentUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -423,48 +550,51 @@ Next Steps:
       )}
 
       {/* Enhanced Header - Mobile Responsive */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl md:text-3xl font-bold flex items-center gap-2 md:gap-3">
-            <Brain className="h-6 w-6 sm:h-7 sm:w-7 md:h-8 md:w-8 text-blue-600 flex-shrink-0" />
-            <span className="leading-tight">AI-Powered Scheme Sahayak v2.0</span>
-          </h1>
-          <p className="text-sm md:text-base text-muted-foreground mt-1 md:mt-2">
-            Next-generation government scheme discovery with artificial intelligence
-          </p>
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+          <div className="flex-1">
+            <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold flex items-center gap-3 md:gap-4">
+              <Brain className="h-8 w-8 sm:h-10 sm:w-10 md:h-12 md:w-12 text-blue-600 flex-shrink-0" />
+              <span className="leading-tight">AI-Powered Scheme Sahayak</span>
+            </h1>
+            <p className="text-base md:text-lg text-muted-foreground mt-2 md:mt-3 ml-11 sm:ml-14 md:ml-16">
+              Next-generation government scheme discovery with artificial intelligence
+            </p>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Badge variant="outline" className="flex items-center gap-1.5 bg-blue-50 text-blue-700 text-sm px-3 py-1.5">
+              <Zap className="h-4 w-4" />
+              AI-Enhanced
+            </Badge>
+            <Badge variant="outline" className="flex items-center gap-1.5 bg-green-50 text-green-700 text-sm px-3 py-1.5">
+              <Target className="h-4 w-4" />
+              95% Accuracy
+            </Badge>
+          </div>
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          {/* <Button
-            size="sm"
-            variant="outline"
-            className="text-xs"
-            disabled={!isOnline}
-            onClick={async () => {
-              try {
-                const response = await fetch('/api/notifications/whatsapp?phone=+918630365222');
-                const result = await response.json();
-                if (result.success) {
-                  alert('✅ WhatsApp notification sent to +918630365222!\n\nCheck your WhatsApp for the test message.');
-                } else {
-                  alert('❌ Failed to send notification. Check console for details.');
-                }
-              } catch (error) {
-                console.error('Notification error:', error);
-                alert('❌ Error sending notification');
-              }
-            }}
-          >
-            <Bell className="h-3 w-3 mr-1" />
-            Test WhatsApp
-          </Button> */}
-          <Badge variant="outline" className="flex items-center gap-1 bg-blue-50 text-blue-700 text-xs">
-            <Zap className="h-3 w-3" />
-            AI-Enhanced
-          </Badge>
-          <Badge variant="outline" className="flex items-center gap-1 bg-green-50 text-green-700 text-xs">
-            <Target className="h-3 w-3" />
-            95% Accuracy
-          </Badge>
+        
+        {/* Karigar Helpline - Prominent Display */}
+        <div className="bg-gradient-to-r from-orange-50 to-amber-50 border-2 border-orange-200 rounded-xl p-4 shadow-sm hover:shadow-md transition-shadow">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="flex items-center gap-3">
+              <div className="bg-orange-100 p-3 rounded-full">
+                <Bell className="h-6 w-6 text-orange-600" />
+              </div>
+              <div>
+                <p className="text-sm font-medium text-orange-900">Need Help?</p>
+                <p className="text-xs text-orange-700">Karigar Helpline (Toll-Free)</p>
+              </div>
+            </div>
+            <div className="flex-1 sm:text-right">
+              <a 
+                href="tel:18001800224" 
+                className="inline-flex items-center gap-2 text-2xl sm:text-3xl font-bold text-orange-600 hover:text-orange-700 transition-colors"
+              >
+                📞 1800-180-0224
+              </a>
+              <p className="text-xs text-orange-600 mt-1">Available 24/7 for artisan support</p>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -477,69 +607,174 @@ Next Steps:
       )}
 
       {/* Enhanced Tabs - Mobile Responsive */}
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4 md:space-y-6">
-        <TabsList className="grid w-full grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1 h-auto p-1">
-          <TabsTrigger value="ai-recommendations" className="text-xs sm:text-sm py-2 px-2">
-            <Brain className="h-3 w-3 sm:h-4 sm:w-4 sm:mr-1" />
-            <span className="hidden sm:inline">AI Recommendations</span>
-            <span className="sm:hidden">AI</span>
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6 md:space-y-8">
+        <TabsList className="grid w-full grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 h-auto p-2 bg-slate-100">
+          <TabsTrigger value="ai-recommendations" className="text-sm sm:text-base py-3 px-3 data-[state=active]:bg-white data-[state=active]:shadow-md">
+            <Brain className="h-4 w-4 sm:h-5 sm:w-5 sm:mr-2" />
+            <span className="hidden sm:inline font-medium">AI Recommendations</span>
+            <span className="sm:hidden font-medium">AI</span>
           </TabsTrigger>
-          <TabsTrigger value="documents" className="text-xs sm:text-sm py-2 px-2">
-            <FileCheck className="h-3 w-3 sm:h-4 sm:w-4 sm:mr-1" />
-            <span className="hidden sm:inline">Smart Documents</span>
-            <span className="sm:hidden">Docs</span>
+          <TabsTrigger value="documents" className="text-sm sm:text-base py-3 px-3 data-[state=active]:bg-white data-[state=active]:shadow-md">
+            <FileCheck className="h-4 w-4 sm:h-5 sm:w-5 sm:mr-2" />
+            <span className="hidden sm:inline font-medium">Smart Documents</span>
+            <span className="sm:hidden font-medium">Docs</span>
           </TabsTrigger>
-          <TabsTrigger value="tracking" className="text-xs sm:text-sm py-2 px-2">
-            <Eye className="h-3 w-3 sm:h-4 sm:w-4 sm:mr-1" />
-            <span className="hidden sm:inline">Real-time Tracking</span>
-            <span className="sm:hidden">Track</span>
+          <TabsTrigger value="tracking" className="text-sm sm:text-base py-3 px-3 data-[state=active]:bg-white data-[state=active]:shadow-md">
+            <Eye className="h-4 w-4 sm:h-5 sm:w-5 sm:mr-2" />
+            <span className="hidden sm:inline font-medium">Real-time Tracking</span>
+            <span className="sm:hidden font-medium">Track</span>
           </TabsTrigger>
-          <TabsTrigger value="notifications" className="text-xs sm:text-sm py-2 px-2">
-            <Bell className="h-3 w-3 sm:h-4 sm:w-4 sm:mr-1" />
-            <span className="hidden sm:inline">Smart Alerts</span>
-            <span className="sm:hidden">Alerts</span>
+          <TabsTrigger value="notifications" className="text-sm sm:text-base py-3 px-3 data-[state=active]:bg-white data-[state=active]:shadow-md">
+            <Bell className="h-4 w-4 sm:h-5 sm:w-5 sm:mr-2" />
+            <span className="hidden sm:inline font-medium">Smart Alerts</span>
+            <span className="sm:hidden font-medium">Alerts</span>
           </TabsTrigger>
-          <TabsTrigger value="offline" className="text-xs sm:text-sm py-2 px-2">
-            <WifiOff className="h-3 w-3 sm:h-4 sm:w-4 sm:mr-1" />
-            <span className="hidden sm:inline">Offline Mode</span>
-            <span className="sm:hidden">Offline</span>
+          <TabsTrigger value="offline" className="text-sm sm:text-base py-3 px-3 data-[state=active]:bg-white data-[state=active]:shadow-md">
+            <WifiOff className="h-4 w-4 sm:h-5 sm:w-5 sm:mr-2" />
+            <span className="hidden sm:inline font-medium">Offline Mode</span>
+            <span className="sm:hidden font-medium">Offline</span>
           </TabsTrigger>
-          <TabsTrigger value="analytics" className="text-xs sm:text-sm py-2 px-2">
-            <TrendingUp className="h-3 w-3 sm:h-4 sm:w-4 sm:mr-1" />
-            <span className="hidden sm:inline">Analytics</span>
-            <span className="sm:hidden">Stats</span>
+          <TabsTrigger value="analytics" className="text-sm sm:text-base py-3 px-3 data-[state=active]:bg-white data-[state=active]:shadow-md">
+            <TrendingUp className="h-4 w-4 sm:h-5 sm:w-5 sm:mr-2" />
+            <span className="hidden sm:inline font-medium">Analytics</span>
+            <span className="sm:hidden font-medium">Stats</span>
           </TabsTrigger>
         </TabsList>
 
         {/* AI Recommendations Tab */}
         <TabsContent value="ai-recommendations" className="space-y-6">
-          <Card className="border-blue-200 bg-blue-50/30">
-            <CardHeader className="p-4 sm:p-6">
-              <CardTitle className="flex items-center gap-2 text-blue-800 text-base sm:text-lg">
-                <Brain className="h-4 w-4 sm:h-5 sm:w-5 flex-shrink-0" />
+          {/* Category Loading Error Banner */}
+          {categoryError && (
+            <Alert variant="destructive" className="mb-4">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertDescription className="flex items-center justify-between">
+                <span>{categoryError}</span>
+                {isOnline && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={retryLoadSchemes}
+                    className="ml-4"
+                  >
+                    <RefreshCw className="h-3 w-3 mr-1" />
+                    Retry
+                  </Button>
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {/* Category Selector */}
+          <CategorySelector
+            selectedCategories={selectedCategories}
+            onCategoryChange={setSelectedCategories}
+            schemeCounts={calculateCategoryCounts(aiRecommendations.map(rec => ({
+              categories: rec.scheme?.categories || []
+            })))}
+          />
+          
+          {/* Comparison Toolbar */}
+          {selectedForComparison.size > 0 && (
+            <Alert className="border-blue-200 bg-blue-50">
+              <GitCompare className="h-4 w-4 text-blue-600" />
+              <AlertDescription className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium text-blue-800">
+                    {selectedForComparison.size} scheme{selectedForComparison.size !== 1 ? 's' : ''} selected for comparison
+                  </span>
+                  {selectedForComparison.size >= 2 && selectedForComparison.size <= 4 && (
+                    <Badge className="bg-green-100 text-green-800 border-green-200">
+                      Ready to compare
+                    </Badge>
+                  )}
+                  {selectedForComparison.size < 2 && (
+                    <Badge variant="outline" className="bg-yellow-100 text-yellow-800 border-yellow-200">
+                      Select {2 - selectedForComparison.size} more
+                    </Badge>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={clearComparisonSelection}
+                    className="text-xs"
+                  >
+                    Clear
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={openComparison}
+                    disabled={selectedForComparison.size < 2}
+                    className="text-xs"
+                  >
+                    <GitCompare className="h-3 w-3 mr-1" />
+                    Compare Now
+                  </Button>
+                </div>
+              </AlertDescription>
+            </Alert>
+          )}
+          
+          <Card className="border-blue-200 bg-blue-50/30 shadow-lg">
+            <CardHeader className="p-5 sm:p-7">
+              <CardTitle className="flex items-center gap-3 text-blue-800 text-xl sm:text-2xl">
+                <Brain className="h-6 w-6 sm:h-7 sm:w-7 flex-shrink-0" />
                 AI-Powered Personalized Recommendations
               </CardTitle>
-              <CardDescription className="text-xs sm:text-sm">
+              <CardDescription className="text-sm sm:text-base mt-2">
                 Advanced machine learning algorithms analyze your profile and provide
                 the most suitable scheme recommendations with success probability predictions.
               </CardDescription>
             </CardHeader>
             <CardContent>
               {loading ? (
-                <div className="text-center py-8">
-                  <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
-                  <p className="text-muted-foreground">AI is analyzing schemes for you...</p>
+                <div className="text-center py-16">
+                  <div className="animate-spin rounded-full h-16 w-16 border-b-4 border-blue-600 mx-auto mb-6"></div>
+                  <p className="text-lg text-muted-foreground font-medium">AI is analyzing schemes for you...</p>
+                  <p className="text-sm text-muted-foreground mt-2">This may take a few moments</p>
+                </div>
+              ) : aiRecommendations.length === 0 ? (
+                <div className="text-center py-16">
+                  <AlertTriangle className="h-20 w-20 text-muted-foreground mx-auto mb-6" />
+                  <h3 className="text-2xl font-bold mb-3">No Schemes Found</h3>
+                  <p className="text-base text-muted-foreground mb-6 max-w-md mx-auto">
+                    {selectedCategories.length > 0 
+                      ? "No schemes available for the selected categories."
+                      : "No schemes are currently available."}
+                  </p>
+                  {selectedCategories.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-sm text-muted-foreground">
+                        Try checking other categories or clearing your filters.
+                      </p>
+                      <Button
+                        variant="outline"
+                        onClick={() => setSelectedCategories([])}
+                      >
+                        Clear Category Filters
+                      </Button>
+                    </div>
+                  )}
+                  {!isOnline && (
+                    <Alert className="mt-4 max-w-md mx-auto">
+                      <WifiOff className="h-4 w-4" />
+                      <AlertDescription>
+                        You're offline. Connect to the internet to load more schemes.
+                      </AlertDescription>
+                    </Alert>
+                  )}
                 </div>
               ) : (
-                <div className="space-y-4">
+                <div className="space-y-6">
                   {aiRecommendations.map((rec, index) => (
-                    <Card key={index} className="border-l-4 border-l-blue-500 hover:shadow-lg transition-shadow">
-                      <CardContent className="pt-6">
-                        <div className="flex items-start justify-between mb-4">
+                    <Card key={index} className="border-l-4 border-l-blue-500 hover:shadow-xl transition-all hover:scale-[1.01]">
+                      <CardContent className="pt-6 p-6">
+                        <div className="flex items-start justify-between mb-5">
                           <div className="flex-1">
-                            <h3 className="font-semibold text-lg flex items-center gap-2 flex-wrap">
+                            <h3 className="font-bold text-xl sm:text-2xl flex items-center gap-3 flex-wrap mb-2">
                               {rec.scheme.title}
-                              <Badge className="bg-blue-100 text-blue-800">
+                              <Badge className="bg-blue-100 text-blue-800 text-sm px-3 py-1">
                                 AI Score: {rec.aiScore}%
                               </Badge>
                               {!isOnline && (
@@ -548,55 +783,65 @@ Next Steps:
                                 </Badge>
                               )}
                             </h3>
-                            <p className="text-sm text-muted-foreground mt-1">
+                            <p className="text-base text-muted-foreground mt-2 leading-relaxed">
                               {rec.scheme.description}
                             </p>
-                            <p className="text-sm text-blue-700 mt-2 font-medium">
+                            <p className="text-base text-blue-700 mt-3 font-medium leading-relaxed">
                               🤖 {rec.personalizedReason}
                             </p>
+                            {rec.categoryExplanation && (
+                              <div className="mt-4 p-4 bg-blue-50 rounded-lg border border-blue-200">
+                                <h4 className="text-sm font-semibold text-blue-900 mb-2">
+                                  📊 Why This Matches Your Profile:
+                                </h4>
+                                <p className="text-sm text-blue-800 leading-relaxed">
+                                  {rec.categoryExplanation}
+                                </p>
+                              </div>
+                            )}
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2 sm:gap-4 mb-4">
-                          <div className="text-center p-2 sm:p-3 bg-green-50 rounded-lg">
-                            <div className="text-lg sm:text-2xl font-bold text-green-600">{rec.eligibilityMatch}%</div>
-                            <div className="text-[10px] sm:text-xs text-green-700">Eligibility Match</div>
+                        <div className="grid grid-cols-3 gap-3 sm:gap-5 mb-6">
+                          <div className="text-center p-3 sm:p-4 bg-green-50 rounded-xl border border-green-200">
+                            <div className="text-2xl sm:text-3xl font-bold text-green-600">{rec.eligibilityMatch}%</div>
+                            <div className="text-xs sm:text-sm text-green-700 mt-1 font-medium">Eligibility Match</div>
                           </div>
-                          <div className="text-center p-2 sm:p-3 bg-purple-50 rounded-lg">
-                            <div className="text-lg sm:text-2xl font-bold text-purple-600">{rec.benefitPotential}%</div>
-                            <div className="text-[10px] sm:text-xs text-purple-700">Benefit Potential</div>
+                          <div className="text-center p-3 sm:p-4 bg-purple-50 rounded-xl border border-purple-200">
+                            <div className="text-2xl sm:text-3xl font-bold text-purple-600">{rec.benefitPotential}%</div>
+                            <div className="text-xs sm:text-sm text-purple-700 mt-1 font-medium">Benefit Potential</div>
                           </div>
-                          <div className="text-center p-2 sm:p-3 bg-orange-50 rounded-lg">
-                            <div className="text-lg sm:text-2xl font-bold text-orange-600">{rec.actionPlan.successProbability}%</div>
-                            <div className="text-[10px] sm:text-xs text-orange-700">Success Probability</div>
+                          <div className="text-center p-3 sm:p-4 bg-orange-50 rounded-xl border border-orange-200">
+                            <div className="text-2xl sm:text-3xl font-bold text-orange-600">{rec.actionPlan.successProbability}%</div>
+                            <div className="text-xs sm:text-sm text-orange-700 mt-1 font-medium">Success Probability</div>
                           </div>
                         </div>
 
-                        <div className="space-y-3">
+                        <div className="space-y-4">
                           <div>
-                            <h4 className="font-medium text-sm mb-2">📋 Immediate Actions:</h4>
-                            <ul className="text-sm space-y-1">
+                            <h4 className="font-semibold text-base mb-3">📋 Immediate Actions:</h4>
+                            <ul className="text-sm sm:text-base space-y-2">
                               {rec.actionPlan.immediateActions.map((action: string, i: number) => (
-                                <li key={i} className="flex items-center gap-2">
-                                  <CheckCircle className="h-3 w-3 text-green-500" />
-                                  {action}
+                                <li key={i} className="flex items-start gap-3">
+                                  <CheckCircle className="h-5 w-5 text-green-500 flex-shrink-0 mt-0.5" />
+                                  <span>{action}</span>
                                 </li>
                               ))}
                             </ul>
                           </div>
 
-                          <div>
-                            <h4 className="font-medium text-sm mb-2">⏱️ Timeline: {rec.actionPlan.timelineEstimate}</h4>
+                          <div className="bg-slate-50 p-3 rounded-lg">
+                            <h4 className="font-semibold text-base">⏱️ Timeline: <span className="text-blue-600">{rec.actionPlan.timelineEstimate}</span></h4>
                           </div>
 
                           {rec.riskFactors.length > 0 && (
-                            <div>
-                              <h4 className="font-medium text-sm mb-2 text-red-600">⚠️ Risk Factors:</h4>
-                              <ul className="text-sm space-y-1">
+                            <div className="bg-red-50 p-3 rounded-lg border border-red-200">
+                              <h4 className="font-semibold text-base mb-2 text-red-700">⚠️ Risk Factors:</h4>
+                              <ul className="text-sm sm:text-base space-y-2">
                                 {rec.riskFactors.map((risk: string, i: number) => (
-                                  <li key={i} className="flex items-center gap-2 text-red-600">
-                                    <AlertTriangle className="h-3 w-3" />
-                                    {risk}
+                                  <li key={i} className="flex items-start gap-3 text-red-600">
+                                    <AlertTriangle className="h-5 w-5 flex-shrink-0 mt-0.5" />
+                                    <span>{risk}</span>
                                   </li>
                                 ))}
                               </ul>
@@ -606,31 +851,64 @@ Next Steps:
 
                         {/* Application URL Display */}
                         {rec.scheme.applicationUrl && (
-                          <div className="mt-3 p-2 bg-blue-50 rounded text-xs">
-                            <span className="font-medium text-blue-800">🔗 Portal: </span>
+                          <div className="mt-4 p-3 bg-blue-50 rounded-lg border border-blue-200">
+                            <span className="font-semibold text-blue-800 text-sm">🔗 Application Portal: </span>
                             <a
                               href={rec.scheme.applicationUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="text-blue-600 hover:underline break-all"
+                              className="text-blue-600 hover:underline break-all text-sm"
                             >
                               {rec.scheme.applicationUrl}
                             </a>
                           </div>
                         )}
 
-                        <div className="flex flex-col sm:flex-row gap-2 mt-4">
+                        <div className="flex flex-col sm:flex-row gap-3 mt-5">
                           <Button
-                            size="sm"
-                            className="flex-1 text-xs sm:text-sm"
+                            size="lg"
+                            className="flex-1 text-sm sm:text-base font-semibold"
                             disabled={!isOnline}
-                            onClick={() => {
+                            onClick={async () => {
                               if (!isOnline) {
+                                // Show toast explaining internet requirement
                                 toast({
-                                  title: "Offline Mode",
-                                  description: "Applying to schemes requires an internet connection.",
+                                  title: "Internet Required",
+                                  description: "Applying to schemes requires an internet connection. Would you like to save this scheme for later?",
                                   variant: "destructive",
+                                  duration: 7000,
                                 });
+                                
+                                // Offer to save scheme for later
+                                setTimeout(() => {
+                                  const shouldSave = confirm(
+                                    `Save "${rec.scheme.title}" for later?\n\n` +
+                                    "We'll remind you to apply when you're back online."
+                                  );
+                                  
+                                  if (shouldSave) {
+                                    storeOffline('wishlist', {
+                                      ...rec,
+                                      savedForApplication: true,
+                                      savedAt: Date.now()
+                                    }, `saved-${rec.scheme.id}`, false)
+                                      .then(() => {
+                                        toast({
+                                          title: "Scheme Saved",
+                                          description: "We'll remind you to apply when you're back online.",
+                                        });
+                                      })
+                                      .catch((error) => {
+                                        console.error('Error saving scheme:', error);
+                                        toast({
+                                          title: "Save Failed",
+                                          description: "Couldn't save scheme. Please try again.",
+                                          variant: "destructive",
+                                        });
+                                      });
+                                  }
+                                }, 500);
+                                
                                 return;
                               }
                               console.log('Apply Now clicked for scheme:', rec.scheme.id);
@@ -658,16 +936,25 @@ Next Steps:
                               }
                             }}
                           >
-                            <Target className="h-3 w-3 sm:h-4 sm:w-4 mr-1" />
+                            <Target className="h-4 w-4 sm:h-5 sm:w-5 mr-2" />
                             Apply Now
                           </Button>
                           <Button
-                            size="sm"
+                            size="lg"
+                            variant={selectedForComparison.has(rec.scheme.id) ? "default" : "outline"}
+                            className="flex-1 text-sm sm:text-base font-semibold"
+                            onClick={() => toggleSchemeForComparison(rec.scheme.id)}
+                          >
+                            <GitCompare className="h-4 w-4 sm:h-5 sm:w-5 mr-2" />
+                            {selectedForComparison.has(rec.scheme.id) ? 'Selected' : 'Compare'}
+                          </Button>
+                          <Button
+                            size="lg"
                             variant="outline"
-                            className="flex-1 text-xs sm:text-sm"
+                            className="flex-1 text-sm sm:text-base font-semibold"
                             onClick={() => setActiveTab('analytics')}
                           >
-                            <TrendingUp className="h-3 w-3 sm:h-4 sm:w-4 mr-1" />
+                            <TrendingUp className="h-4 w-4 sm:h-5 sm:w-5 mr-2" />
                             <span className="hidden sm:inline">View Success Prediction</span>
                             <span className="sm:hidden">View Stats</span>
                           </Button>
@@ -1235,6 +1522,15 @@ Next Steps:
           </Card>
         </TabsContent>
       </Tabs>
+      
+      {/* Scheme Comparison Modal */}
+      {showComparison && (
+        <SchemeComparison
+          schemes={getSchemesForComparison()}
+          onClose={closeComparison}
+          category={selectedCategories.length === 1 ? selectedCategories[0] : undefined}
+        />
+      )}
     </div>
   );
 }
