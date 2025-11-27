@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 // Import will be added when service is fully implemented
 // import { EnhancedSchemeServiceV2 } from '@/lib/services/EnhancedSchemeService.v2';
+import { AIScoringService, ArtisanProfile } from '@/lib/services/ai-scoring-service';
+import { Scheme } from '@/types/artisan-categories';
 
 interface EnhancedSchemeQueryParams {
   action?: 'ai_recommendations' | 'document_management' | 'track_realtime' | 'localized_schemes' | 
@@ -34,8 +36,13 @@ export async function GET(request: NextRequest) {
       timeHorizon: (searchParams.get('timeHorizon') as any) || 'short_term',
       maxApplications: searchParams.get('maxApplications') || '10',
     };
+    
+    // Parse categories parameter
+    const categoriesParam = searchParams.get('categories');
+    const selectedCategories = categoriesParam ? categoriesParam.split(',') : [];
 
     console.log('🚀 Enhanced Schemes API v2.0 called with params:', params);
+    console.log('📂 Selected categories:', selectedCategories);
 
     // const schemeService = EnhancedSchemeServiceV2.getInstance();
 
@@ -111,8 +118,33 @@ export async function GET(request: NextRequest) {
         try {
           // const aiRecommendations = await schemeService.getAIRecommendations(mockProfile, preferences);
           
-          // Fallback to mock AI recommendations since service is not fully implemented
-          const mockAIRecommendations = generateMockAIRecommendations();
+          // Generate AI recommendations with enhanced scoring
+          const artisanProfile: ArtisanProfile = {
+            id: mockProfile.id,
+            annualIncome: mockProfile.business.monthlyIncome * 12,
+            hasDigitalSkills: mockProfile.business.type !== 'traditional',
+            isCooperative: false,
+            businessScale: 'family',
+            location: mockProfile.location,
+            experience: mockProfile.business.experience,
+            documents: {
+              verified: Object.entries(mockProfile.documents)
+                .filter(([_, doc]: [string, any]) => doc.verified)
+                .map(([key]) => key),
+              pending: Object.entries(mockProfile.documents)
+                .filter(([_, doc]: [string, any]) => !doc.verified)
+                .map(([key]) => key),
+            },
+          };
+
+          let mockAIRecommendations = generateMockAIRecommendations(artisanProfile);
+          
+          // Apply category filtering if categories are selected
+          if (selectedCategories.length > 0) {
+            mockAIRecommendations = mockAIRecommendations.filter(rec =>
+              rec.scheme.categories.some((cat: string) => selectedCategories.includes(cat))
+            );
+          }
           
           return NextResponse.json({
             success: true,
@@ -130,8 +162,23 @@ export async function GET(request: NextRequest) {
             timestamp: new Date().toISOString()
           });
         } catch (error) {
-          // Fallback to mock AI recommendations
-          const mockAIRecommendations = generateMockAIRecommendations();
+          // Fallback to mock AI recommendations without scoring
+          const artisanProfile: ArtisanProfile = {
+            id: mockProfile.id,
+            annualIncome: mockProfile.business.monthlyIncome * 12,
+            hasDigitalSkills: mockProfile.business.type !== 'traditional',
+            isCooperative: false,
+            businessScale: 'family',
+          };
+
+          let mockAIRecommendations = generateMockAIRecommendations(artisanProfile);
+          
+          // Apply category filtering if categories are selected
+          if (selectedCategories.length > 0) {
+            mockAIRecommendations = mockAIRecommendations.filter(rec =>
+              rec.scheme.categories.some((cat: string) => selectedCategories.includes(cat))
+            );
+          }
           
           return NextResponse.json({
             success: true,
@@ -470,221 +517,164 @@ export async function POST(request: NextRequest) {
 
 // Mock data generators for fallback functionality
 
-function generateMockAIRecommendations() {
-  return [
+function generateMockAIRecommendations(artisanProfile: ArtisanProfile) {
+  // Define mock schemes with category information
+  const mockSchemes: Scheme[] = [
     {
-      scheme: {
-        id: 'pm_vishwakarma',
-        title: 'PM Vishwakarma Scheme',
-        description: 'Financial support and skill training for traditional artisans and craftspeople',
-        category: 'loan',
-        applicationUrl: 'https://pmvishwakarma.gov.in/',
-        benefits: {
-          loanAmount: { min: 100000, max: 300000, currency: 'INR' },
-          interestRate: { min: 5, max: 8 },
-          subsidy: 15000
-        }
-      },
-      aiScore: 95,
-      eligibilityMatch: 92,
-      benefitPotential: 88,
-      urgencyScore: 75,
-      personalizedReason: 'Perfect match for your traditional craft business with high approval probability',
-      actionPlan: {
-        immediateActions: ['Register on PM Vishwakarma portal', 'Complete skill verification'],
-        documentPreparation: ['Aadhaar card', 'Bank account details', 'Craft certification'],
-        timelineEstimate: '2-3 weeks',
-        successProbability: 87
-      },
-      riskFactors: ['High demand - apply early'],
-      alternativeSchemes: ['mudra_loan', 'stand_up_india']
+      id: 'pm_vishwakarma',
+      title: 'PM Vishwakarma Scheme',
+      description: 'Financial support and skill training for traditional artisans and craftspeople',
+      categories: ['low-income-individual', 'family-based'],
+      loanAmount: { min: 100000, max: 300000, currency: 'INR' },
+      interestRate: { original: 8, subsidized: 5 },
+      subsidyPercentage: 15,
+      collateralFree: true,
+      eligibility: ['Traditional artisan', 'Age 18-60', 'Aadhaar card'],
+      applicationUrl: 'https://pmvishwakarma.gov.in/',
+      benefits: ['Skill training', 'Toolkit support', 'Credit support']
     },
     {
-      scheme: {
-        id: 'mudra_loan',
-        title: 'Pradhan Mantri MUDRA Yojana (PMMY)',
-        description: 'Provides loans up to ₹10 lakh to non-corporate, non-farm small/micro enterprises',
-        category: 'loan',
-        applicationUrl: 'https://www.mudra.org.in/',
-        benefits: {
-          loanAmount: { min: 50000, max: 1000000, currency: 'INR' },
-          interestRate: { min: 7, max: 12 }
-        }
-      },
-      aiScore: 89,
-      eligibilityMatch: 88,
-      benefitPotential: 85,
-      urgencyScore: 70,
-      personalizedReason: 'Excellent option for business expansion with flexible loan amounts',
-      actionPlan: {
-        immediateActions: ['Visit nearest bank branch', 'Prepare business plan'],
-        documentPreparation: ['Business registration', 'Income proof', 'Bank statements'],
-        timelineEstimate: '3-4 weeks',
-        successProbability: 82
-      },
-      riskFactors: ['Requires good credit history'],
-      alternativeSchemes: ['pm_vishwakarma', 'stand_up_india']
+      id: 'mudra_loan',
+      title: 'Pradhan Mantri MUDRA Yojana (PMMY)',
+      description: 'Provides loans up to ₹10 lakh to non-corporate, non-farm small/micro enterprises',
+      categories: ['low-income-individual', 'family-based', 'sme-scale'],
+      loanAmount: { min: 50000, max: 1000000, currency: 'INR' },
+      interestRate: { original: 12, subsidized: 7 },
+      subsidyPercentage: 0,
+      collateralFree: true,
+      eligibility: ['Non-corporate enterprise', 'Non-farm sector', 'Bank account'],
+      applicationUrl: 'https://www.mudra.org.in/',
+      benefits: ['Flexible loan amounts', 'No collateral', 'Quick processing']
     },
     {
-      scheme: {
-        id: 'sfurti',
-        title: 'Scheme of Fund for Regeneration of Traditional Industries (SFURTI)',
-        description: 'Organizes traditional industries and artisans into clusters to make them competitive',
-        category: 'cluster',
-        applicationUrl: 'https://sfurti.msme.gov.in/',
-        benefits: {
-          clusterDevelopment: true,
-          infrastructureSupport: true,
-          marketingSupport: true
-        }
-      },
-      aiScore: 88,
-      eligibilityMatch: 90,
-      benefitPotential: 85,
-      urgencyScore: 65,
-      personalizedReason: 'Ideal for artisans looking to join clusters for better market access',
-      actionPlan: {
-        immediateActions: ['Identify nearby artisan cluster', 'Contact cluster coordinator'],
-        documentPreparation: ['Artisan identity proof', 'Skill certificates', 'Business details'],
-        timelineEstimate: '4-6 weeks',
-        successProbability: 80
-      },
-      riskFactors: ['Requires cluster formation', 'Group coordination needed'],
-      alternativeSchemes: ['ahvy', 'pm_vishwakarma']
+      id: 'sfurti',
+      title: 'Scheme of Fund for Regeneration of Traditional Industries (SFURTI)',
+      description: 'Organizes traditional industries and artisans into clusters to make them competitive',
+      categories: ['cooperative-cluster'],
+      loanAmount: { min: 500000, max: 10000000, currency: 'INR' },
+      interestRate: { original: 10, subsidized: 7 },
+      subsidyPercentage: 30,
+      collateralFree: false,
+      eligibility: ['Cluster of 50+ artisans', 'Traditional industry', 'Cooperative structure'],
+      applicationUrl: 'https://sfurti.msme.gov.in/',
+      benefits: ['Cluster development', 'Infrastructure support', 'Marketing support']
     },
     {
-      scheme: {
-        id: 'ahvy',
-        title: 'Ambedkar Hastshilp Vikas Yojana (AHVY)',
-        description: 'Promotes Indian handicrafts by developing artisans clusters into self-reliant enterprises',
-        category: 'handicraft',
-        applicationUrl: 'https://handicrafts.nic.in/',
-        benefits: {
-          clusterDevelopment: true,
-          skillUpgradation: true,
-          marketLinkage: true
-        }
-      },
-      aiScore: 86,
-      eligibilityMatch: 92,
-      benefitPotential: 88,
-      urgencyScore: 70,
-      personalizedReason: 'Excellent for handicraft artisans seeking professional cluster development',
-      actionPlan: {
-        immediateActions: ['Join handicraft cooperative', 'Register with Development Commissioner'],
-        documentPreparation: ['Handicraft artisan card', 'Group membership proof', 'Product samples'],
-        timelineEstimate: '5-7 weeks',
-        successProbability: 78
-      },
-      riskFactors: ['Must be part of cooperative', 'Handicraft specific'],
-      alternativeSchemes: ['sfurti', 'pm_vishwakarma']
+      id: 'ahvy',
+      title: 'Ambedkar Hastshilp Vikas Yojana (AHVY)',
+      description: 'Promotes Indian handicrafts by developing artisans clusters into self-reliant enterprises',
+      categories: ['cooperative-cluster', 'family-based'],
+      loanAmount: { min: 300000, max: 5000000, currency: 'INR' },
+      interestRate: { original: 9, subsidized: 6 },
+      subsidyPercentage: 25,
+      collateralFree: true,
+      eligibility: ['Handicraft artisan', 'Cooperative member', 'Artisan card'],
+      applicationUrl: 'https://handicrafts.nic.in/',
+      benefits: ['Cluster development', 'Skill upgradation', 'Market linkage']
     },
     {
-      scheme: {
-        id: 'stand_up_india',
-        title: 'Stand-Up India Scheme',
-        description: 'Bank loans between ₹10 lakh to ₹1 crore for SC/ST and women entrepreneurs',
-        category: 'loan',
-        applicationUrl: 'https://www.standupmitra.in/',
-        benefits: {
-          loanAmount: { min: 1000000, max: 10000000, currency: 'INR' },
-          interestRate: { min: 8, max: 10 }
-        }
-      },
-      aiScore: 84,
-      eligibilityMatch: 87,
-      benefitPotential: 92,
-      urgencyScore: 60,
-      personalizedReason: 'High loan amount suitable for scaling your business operations',
-      actionPlan: {
-        immediateActions: ['Check eligibility criteria', 'Prepare detailed project report'],
-        documentPreparation: ['Caste certificate', 'Business plan', 'Property documents'],
-        timelineEstimate: '4-6 weeks',
-        successProbability: 75
-      },
-      riskFactors: ['Requires collateral', 'Longer processing time'],
-      alternativeSchemes: ['mudra_loan', 'pm_vishwakarma']
+      id: 'stand_up_india',
+      title: 'Stand-Up India Scheme',
+      description: 'Bank loans between ₹10 lakh to ₹1 crore for SC/ST and women entrepreneurs',
+      categories: ['sme-scale', 'family-based'],
+      loanAmount: { min: 1000000, max: 10000000, currency: 'INR' },
+      interestRate: { original: 10, subsidized: 8 },
+      subsidyPercentage: 0,
+      collateralFree: false,
+      eligibility: ['SC/ST or Women', 'New enterprise', 'Age 18+'],
+      applicationUrl: 'https://www.standupmitra.in/',
+      benefits: ['Large loan amount', 'Handholding support', 'Credit guarantee']
     },
     {
-      scheme: {
-        id: 'pmegp',
-        title: 'Prime Minister Employment Generation Programme (PMEGP)',
-        description: 'Credit-linked subsidy for setting up new micro-enterprises',
-        category: 'subsidy',
-        applicationUrl: 'https://www.kviconline.gov.in/pmegpeportal/',
-        benefits: {
-          subsidy: { min: 100000, max: 250000, currency: 'INR' },
-          subsidyPercentage: 25
-        }
-      },
-      aiScore: 83,
-      eligibilityMatch: 85,
-      benefitPotential: 80,
-      urgencyScore: 80,
-      personalizedReason: 'Great subsidy opportunity for new business setup with minimal investment',
-      actionPlan: {
-        immediateActions: ['Register on KVIC portal', 'Attend EDP training'],
-        documentPreparation: ['Educational certificates', 'Project report', 'Residence proof'],
-        timelineEstimate: '6-8 weeks',
-        successProbability: 72
-      },
-      riskFactors: ['Competitive selection process'],
-      alternativeSchemes: ['pm_vishwakarma', 'mudra_loan']
+      id: 'pmegp',
+      title: 'Prime Minister Employment Generation Programme (PMEGP)',
+      description: 'Credit-linked subsidy for setting up new micro-enterprises',
+      categories: ['family-based', 'low-income-individual'],
+      loanAmount: { min: 100000, max: 2500000, currency: 'INR' },
+      interestRate: { original: 11, subsidized: 11 },
+      subsidyPercentage: 25,
+      collateralFree: true,
+      eligibility: ['Age 18+', 'New enterprise', 'EDP training'],
+      applicationUrl: 'https://www.kviconline.gov.in/pmegpeportal/',
+      benefits: ['Margin money subsidy', 'Training support', 'Credit linkage']
     },
     {
-      scheme: {
-        id: 'skill_india',
-        title: 'Skill India Mission - Artisan Training',
-        description: 'Free skill development training with certification and placement support',
-        category: 'training',
-        applicationUrl: 'https://www.skillindia.gov.in/',
-        benefits: {
-          trainingDuration: 90,
-          certificationProvided: true,
-          stipend: 5000
-        }
-      },
-      aiScore: 91,
-      eligibilityMatch: 95,
-      benefitPotential: 82,
-      urgencyScore: 90,
-      personalizedReason: 'High-demand skills training with guaranteed certification and placement assistance',
-      actionPlan: {
-        immediateActions: ['Register on Skill India portal', 'Choose training center'],
-        documentPreparation: ['Aadhaar card', 'Educational certificates'],
-        timelineEstimate: '1 week',
-        successProbability: 94
-      },
-      riskFactors: ['Limited seats - apply immediately'],
-      alternativeSchemes: ['pmkvy', 'craftsmen_training']
+      id: 'cgtmse',
+      title: 'Credit Guarantee Fund Trust for Micro and Small Enterprises (CGTMSE)',
+      description: 'Collateral-free loans with credit guarantee coverage up to ₹5 crore',
+      categories: ['sme-scale', 'family-based'],
+      loanAmount: { min: 100000, max: 50000000, currency: 'INR' },
+      interestRate: { original: 10, subsidized: 10 },
+      subsidyPercentage: 0,
+      collateralFree: true,
+      eligibility: ['MSME', 'Bank account', 'Business registration'],
+      applicationUrl: 'https://www.cgtmse.in/',
+      benefits: ['No collateral', 'Credit guarantee', 'Large loan amounts']
     },
     {
-      scheme: {
-        id: 'cgtmse',
-        title: 'Credit Guarantee Fund Trust for Micro and Small Enterprises (CGTMSE)',
-        description: 'Collateral-free loans with credit guarantee coverage up to ₹5 crore',
-        category: 'loan',
-        applicationUrl: 'https://www.cgtmse.in/',
-        benefits: {
-          loanAmount: { min: 100000, max: 5000000, currency: 'INR' },
-          guaranteeCoverage: 85
-        }
-      },
-      aiScore: 82,
-      eligibilityMatch: 80,
-      benefitPotential: 88,
-      urgencyScore: 55,
-      personalizedReason: 'No collateral required - ideal for artisans without property',
-      actionPlan: {
-        immediateActions: ['Approach CGTMSE-approved bank', 'Prepare loan application'],
-        documentPreparation: ['Business registration', 'Financial statements', 'Project report'],
-        timelineEstimate: '4-5 weeks',
-        successProbability: 77
-      },
-      riskFactors: ['Bank approval required'],
-      alternativeSchemes: ['mudra_loan', 'stand_up_india']
+      id: 'ondc',
+      title: 'Open Network for Digital Commerce (ONDC)',
+      description: 'Digital marketplace access for artisans to sell products online',
+      categories: ['sme-scale', 'export-oriented'],
+      loanAmount: { min: 0, max: 0, currency: 'INR' },
+      interestRate: { original: 0, subsidized: 0 },
+      subsidyPercentage: 0,
+      collateralFree: true,
+      eligibility: ['Digital skills', 'Product catalog', 'GST registration'],
+      applicationUrl: 'https://ondc.org/',
+      benefits: ['Digital marketplace', 'Pan-India reach', 'No commission']
+    },
+    {
+      id: 'mai',
+      title: 'Market Access Initiative (MAI)',
+      description: 'Support for international market access and export promotion',
+      categories: ['export-oriented', 'sme-scale'],
+      loanAmount: { min: 5000000, max: 100000000, currency: 'INR' },
+      interestRate: { original: 8, subsidized: 6 },
+      subsidyPercentage: 20,
+      collateralFree: false,
+      eligibility: ['Export turnover', 'IEC code', 'Export experience'],
+      applicationUrl: 'https://commerce.gov.in/',
+      benefits: ['International fairs', 'Market development', 'Export credit']
     }
   ];
+
+  // Calculate AI scores for each scheme using the AI scoring service
+  const recommendations = mockSchemes.map(scheme => {
+    const scoreResult = AIScoringService.calculateAIScore(scheme, artisanProfile);
+    const categoryExplanation = AIScoringService.generateCategoryExplanation(
+      scheme,
+      artisanProfile,
+      scoreResult
+    );
+
+    return {
+      scheme,
+      aiScore: scoreResult.aiScore,
+      eligibilityMatch: scoreResult.eligibilityScore,
+      benefitPotential: scoreResult.benefitPotentialScore,
+      urgencyScore: Math.round(Math.random() * 30 + 60), // Mock urgency score
+      personalizedReason: scoreResult.explanation,
+      categoryExplanation,
+      actionPlan: {
+        immediateActions: [
+          `Register on ${scheme.title} portal`,
+          'Prepare required documents',
+          'Complete eligibility verification'
+        ],
+        documentPreparation: scheme.eligibility.slice(0, 3),
+        timelineEstimate: '2-4 weeks',
+        successProbability: Math.round(scoreResult.aiScore * 0.85)
+      },
+      riskFactors: scheme.collateralFree ? [] : ['May require collateral'],
+      alternativeSchemes: []
+    };
+  });
+
+  // Sort by AI score descending
+  recommendations.sort((a, b) => b.aiScore - a.aiScore);
+
+  return recommendations;
 }
 
 function generateMockDocumentStatus() {

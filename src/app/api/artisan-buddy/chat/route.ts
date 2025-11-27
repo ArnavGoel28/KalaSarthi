@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { unifiedDataService } from '@/lib/services/unified-data-service';
 
 // Initialize Gemini AI
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || process.env.GOOGLE_AI_API_KEY || '');
@@ -41,10 +42,10 @@ Always provide helpful, friendly, and practical advice. Respect Indian culture a
 
 export async function POST(request: NextRequest) {
   let detectedLanguage = 'en'; // Default language
-  
+
   try {
     const body = await request.json();
-    const { message, language, sessionId, context } = body;
+    const { message, language, sessionId, context, userId } = body;
 
     if (!message) {
       return NextResponse.json(
@@ -53,9 +54,22 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Log userId for debugging
+    console.log('👤 User ID received:', userId || 'NO USER ID');
+    console.log('📝 Message:', message);
+
     // Detect language if not provided
     detectedLanguage = language || detectLanguage(message);
-    
+
+    // Fetch contextual data using unified service
+    console.log('🔍 Analyzing query for contextual data needs...');
+    const contextualData = await unifiedDataService.fetchContextualData(message, userId || 'demo-user');
+
+    console.log('✅ Contextual data fetched:', {
+      hasData: contextualData.hasData,
+      features: contextualData.features,
+    });
+
     // Get the appropriate model
     const model = genAI.getGenerativeModel({ 
       model: 'gemini-2.0-flash',
@@ -71,10 +85,91 @@ export async function POST(request: NextRequest) {
         .join('\n');
     }
 
+    // Build comprehensive data context
+    let dataContext = '';
+    if (contextualData.hasData) {
+      dataContext = '\n\n[REAL-TIME DATA - Use this to answer the user\'s question]\n\n';
+
+      // Add sales data
+      if (contextualData.data.sales) {
+        const sales = contextualData.data.sales;
+        dataContext += `📊 SALES DATA:\n`;
+        dataContext += `Total Revenue: ₹${sales.totalRevenue.toLocaleString('en-IN')}\n`;
+        dataContext += `Today's Sales: ₹${sales.todayRevenue.toLocaleString('en-IN')}\n`;
+        dataContext += `Total Orders: ${sales.totalOrders}\n\n`;
+        dataContext += `Store Breakdown:\n${sales.storeBreakdown.map((s: any) =>
+          `• ${s.storeName}: ₹${s.totalSales.toLocaleString('en-IN')}`
+        ).join('\n')}\n\n`;
+        dataContext += `Top Products:\n${sales.topProducts.slice(0, 5).map((p: any, i: number) =>
+          `${i + 1}. ${p.productName} - ${p.quantity} sold, ₹${p.revenue.toLocaleString('en-IN')}`
+        ).join('\n')}\n\n`;
+      }
+
+      // Add scheme data
+      if (contextualData.data.schemes) {
+        const schemes = contextualData.data.schemes;
+        dataContext += `🏛️ SCHEME DATA:\n`;
+        dataContext += `Eligible Schemes: ${schemes.eligibleSchemes.length}\n`;
+        dataContext += `Applied Schemes: ${schemes.appliedSchemes.length}\n`;
+        if (schemes.recommendations.length > 0) {
+          dataContext += `\nTop Recommendations:\n${schemes.recommendations.slice(0, 3).map((s: any, i: number) =>
+            `${i + 1}. ${s.name || s.schemeName} - ${s.benefit || 'Government benefit'}`
+          ).join('\n')}\n\n`;
+        }
+      }
+
+      // Add buyer connect data
+      if (contextualData.data.buyerConnect) {
+        const bc = contextualData.data.buyerConnect;
+        dataContext += `🤝 BUYER CONNECT DATA:\n`;
+        dataContext += `Total Connections: ${bc.stats.totalConnections}\n`;
+        dataContext += `Active Chats: ${bc.stats.activeChats}\n`;
+        dataContext += `Pending Requests: ${bc.stats.pendingRequests}\n`;
+        dataContext += `New Opportunities: ${bc.opportunities.length}\n\n`;
+      }
+
+      // Add inventory data
+      if (contextualData.data.inventory) {
+        const inv = contextualData.data.inventory;
+        dataContext += `📦 INVENTORY DATA:\n`;
+        dataContext += `Total Products: ${inv.stats.totalProducts}\n`;
+        dataContext += `Total Value: ₹${inv.stats.totalValue.toLocaleString('en-IN')}\n`;
+        dataContext += `Low Stock Items: ${inv.stats.lowStockCount}\n`;
+        if (inv.lowStock.length > 0) {
+          dataContext += `\nLow Stock Alert:\n${inv.lowStock.slice(0, 5).map((p: any) =>
+            `• ${p.name || p.productName} - ${p.stock} left`
+          ).join('\n')}\n\n`;
+        }
+      }
+
+      // Add marketplace data
+      if (contextualData.data.marketplace) {
+        const mp = contextualData.data.marketplace;
+        dataContext += `🛍️ MARKETPLACE DATA:\n`;
+        dataContext += `Total Listings: ${mp.stats.totalListings}\n`;
+        dataContext += `Active Orders: ${mp.stats.activeOrders}\n`;
+        dataContext += `Average Rating: ${mp.stats.averageRating.toFixed(1)} ⭐\n\n`;
+      }
+
+      // Add profile data
+      if (contextualData.data.profile) {
+        const prof = contextualData.data.profile;
+        if (prof.artisan) {
+          dataContext += `👤 PROFILE DATA:\n`;
+          dataContext += `Name: ${prof.artisan.name || 'Artisan'}\n`;
+          dataContext += `Skills: ${prof.skills.join(', ')}\n`;
+          dataContext += `Certifications: ${prof.certifications.length}\n`;
+          dataContext += `Portfolio Items: ${prof.portfolio.length}\n\n`;
+        }
+      }
+
+      dataContext += `[Format this data in a user-friendly way with emojis, clear sections, and ₹ for currency. Be specific and actionable.]`;
+    }
+
     // Create the full prompt
-    const fullPrompt = conversationHistory 
-      ? `Previous conversation:\n${conversationHistory}\n\nCurrent message: ${message}`
-      : message;
+    const fullPrompt = conversationHistory
+      ? `Previous conversation:\n${conversationHistory}\n\nCurrent message: ${message}${dataContext}`
+      : `${message}${dataContext}`;
 
     console.log('🤖 Sending to Gemini:', {
       model: 'gemini-2.0-flash',
@@ -86,7 +181,7 @@ export async function POST(request: NextRequest) {
     const startTime = Date.now();
     const result = await model.generateContent(fullPrompt);
     const duration = Date.now() - startTime;
-    
+
     const response = result.response.text();
 
     console.log('✅ Gemini response received:', {
@@ -110,18 +205,18 @@ export async function POST(request: NextRequest) {
 
   } catch (error) {
     console.error('❌ Artisan Buddy chat error:', error);
-    
+
     // Handle specific Gemini errors
     if (error instanceof Error) {
       if (error.message.includes('quota') || error.message.includes('429')) {
         return NextResponse.json({
-          response: detectedLanguage === 'hi' 
+          response: detectedLanguage === 'hi'
             ? 'क्षमा करें, अभी API की सीमा समाप्त हो गई है। कृपया कुछ समय बाद कोशिश करें।'
             : 'Sorry, API quota exceeded. Please try again later.',
           error: 'quota_exceeded'
         }, { status: 429 });
       }
-      
+
       if (error.message.includes('API key')) {
         return NextResponse.json({
           response: detectedLanguage === 'hi'
@@ -181,7 +276,7 @@ export async function GET(request: NextRequest) {
 // Helper functions
 function generateSuggestions(message: string, response: string, language: string): string[] {
   const lowerMessage = message.toLowerCase();
-  
+
   if (language === 'hi') {
     if (lowerMessage.includes('व्यापार') || lowerMessage.includes('बिजनेस')) {
       return [
@@ -227,7 +322,7 @@ function generateSuggestions(message: string, response: string, language: string
 
 function classifyIntent(message: string): string {
   const lowerMessage = message.toLowerCase();
-  
+
   if (lowerMessage.includes('price') || lowerMessage.includes('cost') || lowerMessage.includes('मूल्य') || lowerMessage.includes('कीमत')) {
     return 'pricing';
   }
@@ -240,6 +335,6 @@ function classifyIntent(message: string): string {
   if (lowerMessage.includes('business') || lowerMessage.includes('व्यापार') || lowerMessage.includes('धंधा')) {
     return 'business';
   }
-  
+
   return 'general';
 }

@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,9 +22,12 @@ import {
   Pause,
   Play,
   Wifi,
-  WifiOff
+  WifiOff,
+  Image as ImageIcon,
+  X
 } from 'lucide-react';
 import { SimpleOfflineAI } from '@/lib/services/SimpleOfflineAI';
+import { useAuth } from '@/context/auth-context';
 
 interface Message {
   id: string;
@@ -30,6 +35,7 @@ interface Message {
   sender: 'user' | 'assistant';
   timestamp: Date;
   type?: 'text' | 'image' | 'audio';
+  imageUrl?: string;
   metadata?: {
     intent?: string;
     confidence?: number;
@@ -46,15 +52,21 @@ interface ChatSession {
 }
 
 export default function ArtisanBuddyPage() {
+  // Get authenticated user
+  const { user, userProfile } = useAuth();
+
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputMessage, setInputMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [showSidebar, setShowSidebar] = useState(false);
+  const [selectedImage, setSelectedImage] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
 
   // Online state
   const [isOnline, setIsOnline] = useState(true);
@@ -71,6 +83,7 @@ export default function ArtisanBuddyPage() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Auto-scroll to bottom when new messages arrive
   useEffect(() => {
@@ -281,8 +294,53 @@ export default function ArtisanBuddyPage() {
     }
   };
 
-  // Initialize with welcome message
+  // Load saved messages from localStorage on mount
   useEffect(() => {
+    const savedMessages = localStorage.getItem('artisan-buddy-messages');
+    const savedSessionId = localStorage.getItem('artisan-buddy-session-id');
+
+    if (savedMessages) {
+      try {
+        const parsed = JSON.parse(savedMessages);
+        // Convert timestamp strings back to Date objects
+        const messagesWithDates = parsed.map((msg: any) => ({
+          ...msg,
+          timestamp: new Date(msg.timestamp)
+        }));
+        setMessages(messagesWithDates);
+        console.log('✅ Restored', messagesWithDates.length, 'messages from localStorage');
+      } catch (error) {
+        console.error('Failed to parse saved messages:', error);
+        // Initialize with welcome message if parsing fails
+        initializeWelcomeMessage();
+      }
+    } else {
+      // Initialize with welcome message if no saved messages
+      initializeWelcomeMessage();
+    }
+
+    if (savedSessionId) {
+      setCurrentSessionId(savedSessionId);
+    }
+  }, []);
+
+  // Save messages to localStorage whenever they change
+  useEffect(() => {
+    if (messages.length > 0) {
+      localStorage.setItem('artisan-buddy-messages', JSON.stringify(messages));
+      console.log('💾 Saved', messages.length, 'messages to localStorage');
+    }
+  }, [messages]);
+
+  // Save session ID to localStorage whenever it changes
+  useEffect(() => {
+    if (currentSessionId) {
+      localStorage.setItem('artisan-buddy-session-id', currentSessionId);
+    }
+  }, [currentSessionId]);
+
+  // Initialize with welcome message
+  const initializeWelcomeMessage = () => {
     const welcomeMessage: Message = {
       id: 'welcome',
       content: `🙏 नमस्ते! मैं आपका Artisan Buddy हूँ।
@@ -293,8 +351,8 @@ export default function ArtisanBuddyPage() {
 
 Hello! I'm your Artisan Buddy. I can help you with crafts, business, and digital ledger management.
 
-आप मुझसे हिंदी या अंग्रेजी में कुछ भी पूछ सकते हैं!
-You can ask me anything in Hindi or English!`,
+💬 आप मुझसे किसी भी भाषा में कुछ भी पूछ सकते हैं!
+You can ask me anything in any language!`,
       sender: 'assistant',
       timestamp: new Date(),
       metadata: {
@@ -307,7 +365,7 @@ You can ask me anything in Hindi or English!`,
       }
     };
     setMessages([welcomeMessage]);
-  }, []);
+  };
 
   // Browser TTS fallback function
   const playWithBrowserTTS = (text: string, messageId?: string) => {
@@ -361,18 +419,48 @@ You can ask me anything in Hindi or English!`,
     }
   };
 
+  const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file && file.type.startsWith('image/')) {
+      setSelectedImage(file);
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        setImagePreview(reader.result as string);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const removeImage = () => {
+    setSelectedImage(null);
+    setImagePreview(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
   const sendMessage = async (content: string) => {
-    if (!content.trim()) return;
+    if (!content.trim() && !selectedImage) return;
 
     const userMessage: Message = {
       id: Date.now().toString(),
-      content: content.trim(),
+      content: content.trim() || (selectedImage ? 'Sent an image' : ''),
       sender: 'user',
-      timestamp: new Date()
+      timestamp: new Date(),
+      type: selectedImage ? 'image' : 'text',
+      imageUrl: imagePreview || undefined
     };
 
     setMessages(prev => [...prev, userMessage]);
     setInputMessage('');
+
+    // Store image data for API call
+    const imageToSend = selectedImage;
+    const imagePreviewToSend = imagePreview;
+
+    // Clear image state
+    removeImage();
+
     setIsLoading(true);
 
     try {
@@ -382,23 +470,53 @@ You can ask me anything in Hindi or English!`,
       if (isOnline) {
         // Online - use Gemini 2.0 Flash API (prioritize online functionality)
         console.log('🌐 Using Gemini 2.0 Flash API');
-        const response = await fetch('/api/artisan-buddy/chat', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            message: content,
-            sessionId: currentSessionId,
-            context: {
-              previousMessages: messages.slice(-5), // Last 5 messages for context
-              userPreferences: {
-                language: 'auto-detect',
-                responseStyle: 'helpful'
+
+        let response;
+
+        if (imageToSend) {
+          // Send multimodal request with image
+          console.log('📸 Sending image with message');
+          const formData = new FormData();
+          formData.append('message', content || 'What can you tell me about this image?');
+          formData.append('image', imageToSend);
+          formData.append('sessionId', currentSessionId || '');
+
+          response = await fetch('/api/artisan-buddy/vision', {
+            method: 'POST',
+            body: formData,
+          });
+        } else {
+          // Determine userId
+          const currentUserId = user?.uid || userProfile?.uid || 'demo-user';
+
+          // Log for debugging
+          console.log('🔐 Auth Status:', {
+            hasUser: !!user,
+            hasProfile: !!userProfile,
+            userId: currentUserId,
+            userEmail: user?.email || 'N/A'
+          });
+
+          // Send text-only request
+          response = await fetch('/api/artisan-buddy/chat', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              message: content,
+              sessionId: currentSessionId,
+              userId: currentUserId,
+              context: {
+                previousMessages: messages.slice(-5), // Last 5 messages for context
+                userPreferences: {
+                  language: 'auto-detect',
+                  responseStyle: 'helpful'
+                }
               }
-            }
-          }),
-        });
+            }),
+          });
+        }
 
         if (!response.ok) {
           throw new Error('Failed to get response');
@@ -548,6 +666,7 @@ You can ask me anything in Hindi or English!`,
 
               const audio = new Audio(audioUrl);
               currentAudioRef.current = audio;
+              audio.muted = isMuted;
 
               audio.onplay = () => {
                 console.log('🔊 Google TTS started playing');
@@ -656,10 +775,39 @@ You can ask me anything in Hindi or English!`,
     };
     setSessions(prev => [newSession, ...prev]);
     setCurrentSessionId(newSession.id);
-    setMessages([]);
+
+    // Clear messages and localStorage
+    localStorage.removeItem('artisan-buddy-messages');
+    localStorage.removeItem('artisan-buddy-session-id');
+    initializeWelcomeMessage();
+  };
+
+  const clearChat = () => {
+    if (confirm('Are you sure you want to clear the chat history?')) {
+      localStorage.removeItem('artisan-buddy-messages');
+      localStorage.removeItem('artisan-buddy-session-id');
+      setCurrentSessionId(null);
+      initializeWelcomeMessage();
+      console.log('🗑️ Chat history cleared');
+    }
   };
 
   const togglePauseSpeech = () => {
+    // Handle Google Cloud TTS audio
+    if (currentAudioRef.current) {
+      if (isPaused) {
+        currentAudioRef.current.play();
+        setIsPaused(false);
+        console.log('🔊 Audio resumed');
+      } else {
+        currentAudioRef.current.pause();
+        setIsPaused(true);
+        console.log('🔊 Audio paused');
+      }
+      return;
+    }
+
+    // Handle browser TTS
     if ('speechSynthesis' in window) {
       if (isPaused) {
         speechSynthesis.resume();
@@ -673,24 +821,29 @@ You can ask me anything in Hindi or English!`,
     }
   };
 
-  const stopSpeech = () => {
-    // Stop Google Cloud TTS audio if playing
+  const toggleMute = () => {
+    const newMutedState = !isMuted;
+    setIsMuted(newMutedState);
+
+    // Handle Google Cloud TTS audio
     if (currentAudioRef.current) {
-      currentAudioRef.current.pause();
-      currentAudioRef.current.currentTime = 0;
-      currentAudioRef.current = null;
-      console.log('🔊 Google TTS stopped');
+      currentAudioRef.current.muted = newMutedState;
+      console.log(`🔊 Audio ${newMutedState ? 'muted' : 'unmuted'}`);
     }
 
-    // Stop browser TTS if playing
-    if ('speechSynthesis' in window) {
-      speechSynthesis.cancel();
-      console.log('🔊 Browser TTS stopped');
+    // Handle browser TTS
+    if ('speechSynthesis' in window && isSpeaking) {
+      if (newMutedState) {
+        speechSynthesis.pause();
+        console.log('🔊 TTS muted (paused)');
+      } else if (isPaused) {
+        // Don't resume if it was already paused by user
+        console.log('🔊 TTS unmuted but staying paused');
+      } else {
+        speechSynthesis.resume();
+        console.log('🔊 TTS unmuted (resumed)');
+      }
     }
-
-    setIsSpeaking(false);
-    setIsPaused(false);
-    setCurrentPlayingMessageId(null);
   };
 
   const formatTime = (date: Date) => {
@@ -768,6 +921,20 @@ You can ask me anything in Hindi or English!`,
 
               {/* Right Section */}
               <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0 flex-wrap justify-end">
+                {/* Clear Chat Button */}
+                {messages.length > 1 && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={clearChat}
+                    className="h-9 px-2 sm:px-3 text-xs"
+                    title="Clear chat history"
+                  >
+                    <X className="h-4 w-4 sm:mr-1" />
+                    <span className="hidden sm:inline">Clear</span>
+                  </Button>
+                )}
+
                 {/* AI Type and Status */}
                 {isOnline ? (
                   <Badge variant="secondary" className="bg-green-100 text-green-800 text-xs px-2 py-1 hidden sm:flex items-center gap-1">
@@ -811,17 +978,17 @@ You can ask me anything in Hindi or English!`,
 
 
 
-              {gemmaReady && gemmaServiceRef.current && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    const status = gemmaServiceRef.current.getStatus();
-                    const modelInfo = gemmaServiceRef.current.getModelInfo();
+                {gemmaReady && gemmaServiceRef.current && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      const status = gemmaServiceRef.current.getStatus();
+                      const modelInfo = gemmaServiceRef.current.getModelInfo();
 
-                    const statusMessage: Message = {
-                      id: 'ai-status-' + Date.now(),
-                      content: `**Gemini Nano Status:**
+                      const statusMessage: Message = {
+                        id: 'ai-status-' + Date.now(),
+                        content: `**Gemini Nano Status:**
 - Model: ${modelInfo.modelId}
 - Type: ${modelInfo.type}
 - Real AI: ${modelInfo.hasRealAI ? 'Yes' : 'Fallback Mode'}
@@ -830,19 +997,19 @@ You can ask me anything in Hindi or English!`,
 - Loading: ${status.isLoading ? 'Yes' : 'No'}
 ${status.loadError ? `- Error: ${status.loadError}` : ''}
 ${status.capabilities ? `- Browser Support: ${status.capabilities.available}` : ''}`,
-                      sender: 'assistant',
-                      timestamp: new Date(),
-                      metadata: {
-                        intent: 'status_info'
-                      }
-                    };
-                    setMessages(prev => [...prev, statusMessage]);
-                  }}
-                  title="Show AI status information"
-                >
-                  <Settings className="h-4 w-4" />
-                </Button>
-              )}
+                        sender: 'assistant',
+                        timestamp: new Date(),
+                        metadata: {
+                          intent: 'status_info'
+                        }
+                      };
+                      setMessages(prev => [...prev, statusMessage]);
+                    }}
+                    title="Show AI status information"
+                  >
+                    <Settings className="h-4 w-4" />
+                  </Button>
+                )}
 
                 <Button variant="ghost" size="sm" className="h-9 w-9 p-0">
                   <Settings className="h-4 w-4" />
@@ -860,15 +1027,13 @@ ${status.capabilities ? `- Browser Support: ${status.capabilities.available}` : 
                 key={message.id}
                 className={`flex ${message.sender === 'user' ? 'justify-end' : 'justify-start'}`}
               >
-                <div className={`flex items-start gap-2 sm:gap-3 max-w-[85%] sm:max-w-[80%] ${
-                  message.sender === 'user' ? 'flex-row-reverse' : ''
-                }`}>
-                  {/* Avatar */}
-                  <div className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center flex-shrink-0 shadow-sm ${
-                    message.sender === 'user'
-                      ? 'bg-gradient-to-br from-blue-500 to-blue-600'
-                      : 'bg-gradient-to-br from-orange-500 to-red-500'
+                <div className={`flex items-start gap-2 sm:gap-3 max-w-[85%] sm:max-w-[80%] ${message.sender === 'user' ? 'flex-row-reverse' : ''
                   }`}>
+                  {/* Avatar */}
+                  <div className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center flex-shrink-0 shadow-sm ${message.sender === 'user'
+                    ? 'bg-gradient-to-br from-blue-500 to-blue-600'
+                    : 'bg-gradient-to-br from-orange-500 to-red-500'
+                    }`}>
                     {message.sender === 'user' ? (
                       <User className="h-4 w-4 text-white" />
                     ) : (
@@ -877,25 +1042,35 @@ ${status.capabilities ? `- Browser Support: ${status.capabilities.available}` : 
                   </div>
 
                   {/* Message Bubble */}
-                  <div className={`rounded-2xl px-3 sm:px-4 py-2.5 sm:py-3 shadow-sm relative ${
-                    message.sender === 'user'
-                      ? 'bg-gradient-to-br from-blue-500 to-blue-600 text-white'
-                      : 'bg-white border border-orange-100'
-                  }`}>
-                    <div className="text-sm sm:text-base whitespace-pre-wrap leading-relaxed">
-                      {message.content}
+                  <div className={`rounded-2xl px-3 sm:px-4 py-2.5 sm:py-3 shadow-sm relative ${message.sender === 'user'
+                    ? 'bg-gradient-to-br from-blue-500 to-blue-600 text-white'
+                    : 'bg-white border border-orange-100'
+                    }`}>
+                    {/* Image if present */}
+                    {message.imageUrl && (
+                      <div className="mb-2">
+                        <img
+                          src={message.imageUrl}
+                          alt="Uploaded"
+                          className="rounded-lg max-w-full h-auto max-h-64 object-contain"
+                        />
+                      </div>
+                    )}
+                    <div className="text-sm sm:text-base leading-relaxed prose prose-sm max-w-none dark:prose-invert">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                        {message.content}
+                      </ReactMarkdown>
                     </div>
                     <div className="flex items-center justify-between mt-1.5 gap-2">
-                      <div className={`text-[10px] sm:text-xs ${
-                        message.sender === 'user' ? 'text-blue-100' : 'text-gray-500'
-                      }`}>
+                      <div className={`text-[10px] sm:text-xs ${message.sender === 'user' ? 'text-blue-100' : 'text-gray-500'
+                        }`}>
                         {formatTime(message.timestamp)}
                       </div>
 
-                      {/* TTS Controls for AI responses - Simplified 2-button design */}
+                      {/* TTS Controls for AI responses - Play/Pause and Mute/Unmute */}
                       {message.sender === 'assistant' && message.content && (
                         <div className="flex items-center space-x-1">
-                          {/* Play/Pause Toggle Button */}
+                          {/* Play/Pause Toggle Button - Only works when this message is playing */}
                           <Button
                             variant="ghost"
                             size="sm"
@@ -912,6 +1087,7 @@ ${status.capabilities ? `- Browser Support: ${status.capabilities.available}` : 
                                 console.log('🔊 Playing message:', message.id);
                                 setIsSpeaking(true);
                                 setIsPaused(false);
+                                setIsMuted(false);
                                 setCurrentPlayingMessageId(message.id);
 
                                 if (isOnline) {
@@ -940,6 +1116,7 @@ ${status.capabilities ? `- Browser Support: ${status.capabilities.available}` : 
 
                                     const audio = new Audio(audioUrl);
                                     currentAudioRef.current = audio;
+                                    audio.muted = isMuted;
 
                                     audio.onended = () => {
                                       setIsSpeaking(false);
@@ -977,15 +1154,15 @@ ${status.capabilities ? `- Browser Support: ${status.capabilities.available}` : 
                             )}
                           </Button>
 
-                          {/* Mute/Stop Button */}
+                          {/* Mute/Unmute Button - Works independently at any time */}
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="h-6 w-6 p-0 opacity-60 hover:opacity-100"
-                            onClick={stopSpeech}
-                            title="Stop/Mute"
+                            className={`h-6 w-6 p-0 ${isMuted ? 'opacity-100 text-red-600' : 'opacity-60 hover:opacity-100'}`}
+                            onClick={toggleMute}
+                            title={isMuted ? "Unmute" : "Mute"}
                           >
-                            <VolumeX className="h-3 w-3" />
+                            {isMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
                           </Button>
                         </div>
                       )}
@@ -1037,133 +1214,172 @@ ${status.capabilities ? `- Browser Support: ${status.capabilities.available}` : 
         <div className="bg-white/95 backdrop-blur-sm border-t border-orange-200 shadow-lg">
           <div className="container mx-auto px-3 sm:px-4 py-3 sm:py-4">
             <div className="max-w-4xl mx-auto">
+              {/* Image Preview */}
+              {imagePreview && (
+                <div className="mb-3 relative inline-block">
+                  <img
+                    src={imagePreview}
+                    alt="Preview"
+                    className="rounded-lg max-h-32 object-contain border-2 border-orange-200"
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="absolute -top-2 -right-2 h-6 w-6 p-0 bg-red-500 hover:bg-red-600 text-white rounded-full"
+                    onClick={removeImage}
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                </div>
+              )}
+
               <form onSubmit={handleSubmit} className="flex items-end gap-2">
                 <div className="flex-1 relative">
                   <Input
                     ref={inputRef}
                     value={inputMessage}
                     onChange={(e) => setInputMessage(e.target.value)}
-                    placeholder="Type your message in Hindi or English..."
-                    className="pr-12 h-11 sm:h-12 border-orange-200 focus:border-orange-400 focus:ring-orange-400 rounded-xl text-sm sm:text-base"
+                    placeholder="Type your message in any language..."
+                    className="pr-20 h-11 sm:h-12 border-orange-200 focus:border-orange-400 focus:ring-orange-400 rounded-xl text-sm sm:text-base"
                     disabled={isLoading}
                   />
-                  <div className="absolute right-2 top-1/2 transform -translate-y-1/2">
+                  <div className="absolute right-2 top-1/2 transform -translate-y-1/2 flex items-center gap-1">
+                    {/* Image Upload Button */}
                     <Button
                       type="button"
                       variant="ghost"
                       size="sm"
                       className="h-8 w-8 p-0 hover:bg-orange-100 rounded-lg"
-                    onClick={async () => {
-                      try {
-                        if (isListening) {
-                          setIsListening(false);
-                          return;
-                        }
-
-                        // BULLETPROOF Voice Recognition - No more "aborted" errors!
-                        console.log('🎤 Starting BULLETPROOF voice recognition');
-                        setIsListening(true);
-
-                        // Use audio utilities for reliable recording
-                        const { requestMicrophoneAccess, createMediaRecorder, stopAllTracks } = await import('@/lib/utils/audioUtils');
-
-                        const stream = await requestMicrophoneAccess();
-                        const mediaRecorder = createMediaRecorder(stream);
-
-                        const audioChunks: Blob[] = [];
-
-                        mediaRecorder.ondataavailable = (event) => {
-                          if (event.data.size > 0) {
-                            audioChunks.push(event.data);
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Upload image"
+                    >
+                      <ImageIcon className="h-4 w-4 text-orange-600" />
+                    </Button>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={handleImageSelect}
+                    />
+                    {/* Voice Input Button */}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 w-8 p-0 hover:bg-orange-100 rounded-lg"
+                      onClick={async () => {
+                        try {
+                          if (isListening) {
+                            setIsListening(false);
+                            return;
                           }
-                        };
 
-                        mediaRecorder.onstop = async () => {
-                          console.log('🎤 Recording complete, processing...');
-                          setIsListening(false);
+                          // BULLETPROOF Voice Recognition - No more "aborted" errors!
+                          console.log('🎤 Starting BULLETPROOF voice recognition');
+                          setIsListening(true);
 
-                          try {
-                            const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+                          // Use audio utilities for reliable recording
+                          const { requestMicrophoneAccess, createMediaRecorder, stopAllTracks } = await import('@/lib/utils/audioUtils');
 
-                            // Use Gemini STT API for most reliable transcription
-                            const formData = new FormData();
-                            formData.append('audio', audioBlob, 'recording.webm');
-                            formData.append('language', 'en-US');
+                          const stream = await requestMicrophoneAccess();
+                          const mediaRecorder = createMediaRecorder(stream);
 
-                            const response = await fetch('/api/stt/gemini', {
-                              method: 'POST',
-                              body: formData
-                            });
+                          const audioChunks: Blob[] = [];
 
-                            if (response.ok) {
-                              const result = await response.json();
-                              if (result.success && result.result?.text) {
-                                console.log('✅ Gemini STT success:', result.result.text);
-                                setInputMessage(result.result.text);
-                                setTimeout(() => {
-                                  sendMessage(result.result.text);
-                                }, 100);
-                              } else {
-                                throw new Error(result.error || 'No transcript received');
-                              }
-                            } else {
-                              throw new Error('Gemini STT API failed');
+                          mediaRecorder.ondataavailable = (event) => {
+                            if (event.data.size > 0) {
+                              audioChunks.push(event.data);
                             }
-                          } catch (error) {
-                            console.error('❌ Voice processing failed:', error);
-                            const errorMsg = error instanceof Error ? error.message : 'Unknown error';
-                            alert(`Voice processing failed: ${errorMsg}. Please type your message.`);
-                          }
+                          };
 
-                          stopAllTracks(stream);
-                        };
+                          mediaRecorder.onstop = async () => {
+                            console.log('🎤 Recording complete, processing...');
+                            setIsListening(false);
 
-                        mediaRecorder.onerror = (event) => {
-                          console.error('❌ MediaRecorder error:', event);
+                            try {
+                              const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+
+                              // Use Gemini STT API for most reliable transcription
+                              const formData = new FormData();
+                              formData.append('audio', audioBlob, 'recording.webm');
+                              formData.append('language', 'en-US');
+
+                              const response = await fetch('/api/stt/gemini', {
+                                method: 'POST',
+                                body: formData
+                              });
+
+                              if (response.ok) {
+                                const result = await response.json();
+                                if (result.success && result.result?.text) {
+                                  console.log('✅ Gemini STT success:', result.result.text);
+                                  setInputMessage(result.result.text);
+                                  setTimeout(() => {
+                                    sendMessage(result.result.text);
+                                  }, 100);
+                                } else {
+                                  throw new Error(result.error || 'No transcript received');
+                                }
+                              } else {
+                                throw new Error('Gemini STT API failed');
+                              }
+                            } catch (error) {
+                              console.error('❌ Voice processing failed:', error);
+                              const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+                              alert(`Voice processing failed: ${errorMsg}. Please type your message.`);
+                            }
+
+                            stopAllTracks(stream);
+                          };
+
+                          mediaRecorder.onerror = (event) => {
+                            console.error('❌ MediaRecorder error:', event);
+                            setIsListening(false);
+                            alert('Recording failed. Please try again.');
+                            stopAllTracks(stream);
+                          };
+
+                          mediaRecorder.start();
+                          console.log('🎤 Recording started - speak now!');
+
+                          // Auto-stop after 10 seconds
+                          setTimeout(() => {
+                            if (mediaRecorder.state === 'recording') {
+                              mediaRecorder.stop();
+                            }
+                          }, 10000);
+
+                        } catch (error) {
+                          console.error('❌ Voice setup failed:', error);
                           setIsListening(false);
-                          alert('Recording failed. Please try again.');
-                          stopAllTracks(stream);
-                        };
 
-                        mediaRecorder.start();
-                        console.log('🎤 Recording started - speak now!');
-
-                        // Auto-stop after 10 seconds
-                        setTimeout(() => {
-                          if (mediaRecorder.state === 'recording') {
-                            mediaRecorder.stop();
+                          let errorMessage = "Voice input failed.";
+                          if (error instanceof Error) {
+                            if (error.name === 'NotAllowedError') {
+                              errorMessage = "Microphone access denied. Please allow microphone access and try again.";
+                            } else if (error.name === 'NotFoundError') {
+                              errorMessage = "Microphone not found. Please connect a microphone and try again.";
+                            } else {
+                              errorMessage = `Voice input failed: ${error.message}`;
+                            }
                           }
-                        }, 10000);
-
-                      } catch (error) {
-                        console.error('❌ Voice setup failed:', error);
-                        setIsListening(false);
-
-                        let errorMessage = "Voice input failed.";
-                        if (error instanceof Error) {
-                          if (error.name === 'NotAllowedError') {
-                            errorMessage = "Microphone access denied. Please allow microphone access and try again.";
-                          } else if (error.name === 'NotFoundError') {
-                            errorMessage = "Microphone not found. Please connect a microphone and try again.";
-                          } else {
-                            errorMessage = `Voice input failed: ${error.message}`;
-                          }
+                          alert(errorMessage);
                         }
-                        alert(errorMessage);
-                      }
-                    }}
-                    title={isListening ? "Recording... Click to stop" : "Click to start voice input"}
-                  >
-                    {isListening ? (
-                      <div className="relative">
-                        <Mic className="h-4 w-4 text-red-500 animate-pulse" />
-                        <div className="absolute -top-1 -right-1 w-2 h-2 bg-red-500 rounded-full animate-ping"></div>
-                      </div>
-                    ) : (
-                      <div className="relative">
-                        <Mic className="h-4 w-4 text-green-600" />
-                        <div className="absolute -bottom-1 -right-1 text-xs font-bold text-green-600">✓</div>
-                      </div>
+                      }}
+                      title={isListening ? "Recording... Click to stop" : "Click to start voice input"}
+                    >
+                      {isListening ? (
+                        <div className="relative">
+                          <Mic className="h-4 w-4 text-red-500 animate-pulse" />
+                          <div className="absolute -top-1 -right-1 w-2 h-2 bg-red-500 rounded-full animate-ping"></div>
+                        </div>
+                      ) : (
+                        <div className="relative">
+                          <Mic className="h-4 w-4 text-green-600" />
+                          <div className="absolute -bottom-1 -right-1 text-xs font-bold text-green-600">✓</div>
+                        </div>
                       )}
                     </Button>
                   </div>
@@ -1185,7 +1401,7 @@ ${status.capabilities ? `- Browser Support: ${status.capabilities.available}` : 
 
               {/* Footer Info */}
               <div className="flex items-center justify-center mt-3 text-[10px] sm:text-xs text-gray-500 flex-wrap gap-1">
-                <span className="hidden sm:inline">Powered by AI • Supports Hindi & English •</span>
+                <span className="hidden sm:inline">Powered by AI • Supports Any Language •</span>
                 <span className="sm:hidden">AI Powered •</span>
                 <Heart className="h-3 w-3 text-red-400 mx-0.5" />
                 <span>Made for Indian Artisans</span>
