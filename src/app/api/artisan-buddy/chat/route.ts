@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
     
     // Get the appropriate model
     const model = genAI.getGenerativeModel({ 
-      model: 'gemini-2.0-flash-exp',
+      model: 'gemini-2.0-flash',
       systemInstruction: getSystemPrompt(detectedLanguage)
     });
 
@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
       : message;
 
     console.log('🤖 Sending to Gemini:', {
-      model: 'gemini-2.0-flash-exp',
+      model: 'gemini-2.0-flash',
       language: detectedLanguage,
       messageLength: message.length
     });
@@ -104,7 +104,7 @@ export async function POST(request: NextRequest) {
       sessionId: sessionId || `session_${Date.now()}`,
       intent: classifyIntent(message),
       confidence: 0.9,
-      model: 'gemini-2.0-flash-exp',
+      model: 'gemini-2.0-flash',
       processingTime: duration
     });
 
@@ -150,7 +150,7 @@ export async function GET(request: NextRequest) {
       // Test endpoint
       return NextResponse.json({
         status: 'Artisan Buddy API is working',
-        model: 'gemini-2.0-flash-exp',
+        model: 'gemini-2.0-flash',
         timestamp: new Date().toISOString(),
         features: [
           'Hindi & English support',

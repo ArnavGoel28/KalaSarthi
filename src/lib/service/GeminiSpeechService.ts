@@ -5,7 +5,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 
 export interface SpeechToTextOptions {
   language?: string;
-  model?: 'gemini-pro' | 'gemini-pro-vision' | 'gemini-2.0-flash-exp' | 'gemini-1.5-pro' | 'gemini-2.5-flash';
+  model?: 'gemini-pro' | 'gemini-pro-vision' | 'gemini-2.0-flash' | 'gemini-1.5-pro' | 'gemini-2.5-flash';
   temperature?: number;
 }
 
@@ -51,7 +51,7 @@ export class GeminiSpeechService {
     try {
       this.genAI = new GoogleGenerativeAI(apiKey);
       // Use the correct model name for Gemini 1.5
-      this.model = this.genAI.getGenerativeModel({ model: 'gemini-2.0-flash-exp' });
+      this.model = this.genAI.getGenerativeModel({ model: 'gemini-2.0-flash' });
       console.log('✅ Gemini AI initialized successfully');
 
       // Don't check Google Cloud availability immediately - do it lazily on first use
