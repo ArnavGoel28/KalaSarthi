@@ -5,11 +5,19 @@
 
 export interface OfflineData {
     id: string;
-    type: 'product' | 'trend' | 'chat' | 'cart' | 'wishlist' | 'profile';
+    type: 'product' | 'trend' | 'chat' | 'cart' | 'wishlist' | 'profile' | 'scheme';
     data: any;
     timestamp: number;
     synced: boolean;
     version: number;
+}
+
+export interface CategoryCache {
+    category: string;
+    schemes: any[];
+    lastSyncTimestamp: number;
+    schemeCount: number;
+    version: string;
 }
 
 export interface SyncQueue {
@@ -22,7 +30,7 @@ export interface SyncQueue {
 
 class OfflineStorageManager {
     private dbName = 'KalaBandhuOffline';
-    private version = 2; // Bumped version to add missing stores
+    private version = 3; // Bumped version to add scheme store
     private db: IDBDatabase | null = null;
     private syncQueue: SyncQueue[] = [];
 
@@ -95,6 +103,13 @@ class OfflineStorageManager {
 
                 if (!db.objectStoreNames.contains('settings')) {
                     db.createObjectStore('settings', { keyPath: 'key' });
+                }
+
+                if (!db.objectStoreNames.contains('scheme')) {
+                    const schemeStore = db.createObjectStore('scheme', { keyPath: 'id' });
+                    schemeStore.createIndex('category', 'category', { unique: false });
+                    schemeStore.createIndex('timestamp', 'timestamp', { unique: false });
+                    schemeStore.createIndex('synced', 'synced', { unique: false });
                 }
             };
         });
@@ -249,6 +264,106 @@ class OfflineStorageManager {
         return data.map(item => item.data);
     }
 
+    // Scheme caching methods
+    async storeSchemesByCategory(category: string, schemes: any[]): Promise<void> {
+        if (!this.db) await this.initDB();
+
+        const categoryCache: CategoryCache = {
+            category,
+            schemes,
+            lastSyncTimestamp: Date.now(),
+            schemeCount: schemes.length,
+            version: '1.0',
+        };
+
+        return new Promise((resolve, reject) => {
+            const transaction = this.db!.transaction(['scheme'], 'readwrite');
+            const store = transaction.objectStore('scheme');
+            
+            // Store each scheme individually with category metadata
+            const promises = schemes.map(scheme => {
+                return new Promise<void>((resolveScheme, rejectScheme) => {
+                    const schemeData: OfflineData = {
+                        id: `${category}-${scheme.id}`,
+                        type: 'scheme',
+                        data: { ...scheme, category },
+                        timestamp: Date.now(),
+                        synced: true,
+                        version: 1,
+                    };
+                    const request = store.put(schemeData);
+                    request.onsuccess = () => resolveScheme();
+                    request.onerror = () => rejectScheme(request.error);
+                });
+            });
+
+            Promise.all(promises)
+                .then(() => {
+                    // Store category metadata
+                    this.setSetting(`category-cache-${category}`, categoryCache)
+                        .then(() => resolve())
+                        .catch(reject);
+                })
+                .catch(reject);
+        });
+    }
+
+    async getSchemesByCategory(category: string): Promise<any[]> {
+        if (!this.db) await this.initDB();
+
+        return new Promise((resolve, reject) => {
+            const transaction = this.db!.transaction(['scheme'], 'readonly');
+            const store = transaction.objectStore('scheme');
+            const index = store.index('category');
+            const request = index.getAll(category);
+
+            request.onsuccess = () => {
+                const schemes = request.result.map((item: OfflineData) => item.data);
+                resolve(schemes);
+            };
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    async getCategoryCacheMetadata(category: string): Promise<CategoryCache | null> {
+        const metadata = await this.getSetting(`category-cache-${category}`);
+        return metadata || null;
+    }
+
+    async getAllCachedSchemes(): Promise<any[]> {
+        if (!this.db) await this.initDB();
+
+        return new Promise((resolve, reject) => {
+            const transaction = this.db!.transaction(['scheme'], 'readonly');
+            const store = transaction.objectStore('scheme');
+            const request = store.getAll();
+
+            request.onsuccess = () => {
+                const schemes = request.result.map((item: OfflineData) => item.data);
+                resolve(schemes);
+            };
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    async clearSchemeCache(): Promise<void> {
+        if (!this.db) await this.initDB();
+
+        return new Promise((resolve, reject) => {
+            const transaction = this.db!.transaction(['scheme'], 'readwrite');
+            const store = transaction.objectStore('scheme');
+            const request = store.clear();
+
+            request.onsuccess = () => resolve();
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    async getCategorySyncTimestamp(category: string): Promise<number | null> {
+        const metadata = await this.getCategoryCacheMetadata(category);
+        return metadata?.lastSyncTimestamp || null;
+    }
+
     // Sync queue management - Now using IndexedDB for consistency
     private async addToSyncQueue(action: SyncQueue['action'], data: any): Promise<void> {
         if (!this.db) await this.initDB();
@@ -368,7 +483,7 @@ class OfflineStorageManager {
     async clearAllData(): Promise<void> {
         if (!this.db) await this.initDB();
 
-        const storeNames = ['product', 'trend', 'chat', 'cart', 'wishlist', 'profile', 'settings'];
+        const storeNames = ['product', 'trend', 'chat', 'cart', 'wishlist', 'profile', 'scheme', 'settings'];
         const transaction = this.db!.transaction(storeNames, 'readwrite');
 
         await Promise.all(
@@ -421,7 +536,7 @@ class OfflineStorageManager {
     private async cleanupOldData(): Promise<void> {
         if (!this.db) await this.initDB();
 
-        const storeNames = ['product', 'trend', 'chat'];
+        const storeNames = ['product', 'trend', 'chat', 'scheme'];
         const maxAge = 7 * 24 * 60 * 60 * 1000; // 7 days
         const cutoff = Date.now() - maxAge;
 
